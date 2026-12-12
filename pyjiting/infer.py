@@ -38,6 +38,8 @@ class TypeInferencer:
         self.env, self.return_type, self.org_func_name = {}, None, None
         self.annotations = {}
         self.accumulators = set()
+        self.recursive_calls = []
+        self.loop_locals = set()
 
     def visit(self, node):
         method = getattr(self, f'visit_{type(node).__name__}', None)
@@ -66,14 +68,11 @@ class TypeInferencer:
 
     def _join(self, left, right):
         if left == right: return left
-        if (is_boxed(left) or is_boxed(right)) and is_boxable(left) and is_boxable(right):
-            return object_t
-        # Choosing one value must not apply arithmetic promotion to the result.
-        return object_t if is_numeric(left) and is_numeric(right) else None
+        return object_t if is_boxable(left) and is_boxable(right) else None
 
     def _assignment_type(self, name, actual, expected, node):
         if expected is None: return actual
-        if name not in self.annotations and (is_boxed(actual) or is_boxed(expected)):
+        if name not in self.annotations:
             common = self._join(actual, expected)
             if common is not None: return common
         return self._coerce(actual, expected, node)
@@ -112,9 +111,20 @@ class TypeInferencer:
                 self.annotations[arg.id] = arg.annotation
         for stmt in node.body: self._visit_statement(stmt)
         if self.return_type is None: self.return_type = void_t
-        if node.return_annotation: self.return_type = self._coerce(self.return_type, node.return_annotation, node)
+        if (isinstance(self.return_type, TupleType) and isinstance(node.return_annotation, TupleType)
+                and self.return_type != node.return_annotation and object_t in self.return_type.elements
+                and len(self.return_type.elements) == len(node.return_annotation.elements)):
+            # A structural hint cannot determine the contents of dynamic members.
+            self.return_type = object_t
+        elif node.return_annotation:
+            self.return_type = self._coerce(self.return_type, node.return_annotation, node)
         if self.return_type != void_t and node.return_annotation != object_t and not self._always_returns(node.body):
-            raise InferError('non-Void function has a path without return', node)
+            if node.return_annotation is not None:
+                raise InferError('non-Void function has a path without return', node)
+            self.return_type = object_t
+        for call in self.recursive_calls:
+            if call.type != self.return_type:
+                raise InferError('recursive return type changed, add a return annotation', call)
         return FuncType(args=self.arg_types, return_type=self.return_type)
 
     def _always_returns(self, statements):
@@ -122,6 +132,9 @@ class TypeInferencer:
             if isinstance(statement, list):
                 if self._always_returns(statement): return True
             elif isinstance(statement, core.Return):
+                return True
+            elif isinstance(statement, (core.While, core.Loop, core.ForEach)) and (
+                    self._always_returns(statement.orelse) and not self._can_break(statement.body)):
                 return True
             elif isinstance(statement, core.While):
                 if (isinstance(statement.test, core.LitBool) and statement.test.n
@@ -221,6 +234,8 @@ class TypeInferencer:
 
     def visit_Var(self, node):
         if node.id not in self.env: raise InferError(f'unknown variable {node.id}', node)
+        if node.id in self.loop_locals:
+            node.check_bound = True
         node.type = self.env[node.id]; return node.type
 
     def visit_Assign(self, node):
@@ -400,7 +415,8 @@ class TypeInferencer:
                     return node.type
                 exponent = core.integer_constant_value(node.args[1])
                 if is_integer(left) and is_integer(right) and exponent is None:
-                    raise InferError('integer power requires a constant exponent', node)
+                    node.operand_type = node.type = object_t
+                    return node.type
                 common = promote_numeric(left, right)
                 if common is None: raise InferError('pow requires numeric operands', node)
                 node.operand_type = common
@@ -435,8 +451,7 @@ class TypeInferencer:
                 node.operand_type = node.type = str_t; return str_t
             if is_tuple(left) and left == right:
                 node.operand_type = node.type = left; return left
-            common = promote_numeric(left, right)
-            if common is None: raise InferError(f'{node.fn} operands need a common scalar type', node)
+            self._boxed_types([left, right], node)
             node.operand_type = node.type = left if left == right else object_t
             return node.type
         raise InferError(f'unknown primitive {node.fn}', node)
@@ -453,6 +468,10 @@ class TypeInferencer:
                 left = right
                 continue
             if op in ('is#', 'isnot#'):
+                if bool_t in (left, right):
+                    node.box_pattern = boxed_comparison = True
+                    left = right
+                    continue
                 raise InferError('identity comparison requires a boxed value', node)
             if op in core.MEMBERSHIP_OPS:
                 if not (is_string(left) and is_string(right)):
@@ -460,10 +479,10 @@ class TypeInferencer:
                 left = right
                 continue
             if not (is_string(left) and is_string(right)) and promote_numeric(left, right) is None:
-                if getattr(node, 'literal_pattern', False):
-                    node.box_pattern = True
-                    node.type = object_t
-                    return node.type
+                if op in ('eq#', 'ne#'):
+                    node.box_pattern = boxed_comparison = True
+                    left = right
+                    continue
                 raise InferError(f'{op} requires comparable values of compatible types', node)
             left = right
         node.type = object_t if boxed_comparison else bool_t
@@ -486,12 +505,10 @@ class TypeInferencer:
         merged = before.copy()
         for name in body_env.keys() & else_env.keys():
             left, right = body_env[name], else_env[name]
-            if not node.orelse and not (is_boxed(left) or is_boxed(right)):
-                continue
             common = self._join(left, right)
             if common is None:
                 raise InferError(f'incompatible branch types for {name}: {left} and {right}', node)
-            if common != object_t or (is_numeric(left) and is_numeric(right)):
+            if common != object_t or left != right:
                 self._retarget_assignments(node.body, name, common)
                 self._retarget_assignments(node.orelse, name, common)
             merged[name] = common
@@ -574,12 +591,16 @@ class TypeInferencer:
             if not promotions:
                 break
             entry.update(promotions)
-        # The loop may have zero iterations. Its else suite must not see
-        # locals that only exist on a back edge.
+        # Locals introduced in the loop can be read after a nonempty loop.
+        # Only allocate a boundness check if such a name is actually loaded.
+        introduced = self.env.keys() - before.keys()
+        self.loop_locals.update(introduced)
         self.env = entry.copy()
+        self.env.update(dict.fromkeys(introduced, object_t))
         for stmt in node.orelse:
             self._visit_statement(stmt)
-        self.env = {name: self.env[name] for name in before}
+        if self._can_break(node.body):
+            self.loop_locals.update(self.env.keys() - before.keys())
 
     def visit_Return(self, node):
         value_ty = void_t if node.value is None else self.visit(node.value)
@@ -672,8 +693,11 @@ class TypeInferencer:
             if arg_types != [str_t]: raise InferError(f'{node.fn.id[4:]} expects no arguments', node)
             node.type = bool_t; return bool_t
         if node.fn.id == self.org_func_name:
-            if self.return_type is None: raise InferError('recursive return type needs an earlier return', node)
-            node.type = self.return_type; return node.type
+            if arg_types != self.arg_types:
+                raise InferError('recursive call changes argument types', node)
+            node.type = self.return_annotation or self.return_type or object_t
+            self.recursive_calls.append(node)
+            return node.type
         if self.jit_resolver is not None:
             signature, symbol = self.jit_resolver(node.fn.id, arg_types)
             if callable(symbol):

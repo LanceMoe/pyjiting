@@ -2,6 +2,8 @@
 
 # Pyjiting
 
+`@jit` 默认采用速度优先的 `mode="native"`，使用定宽整数并捕获全局标量。`@jit(mode="python")` 优先保留 Python 对象运算、任意精度整数和全局变量的当前值。可编译的控制流仍使用 LLVM，无法编译时执行原函数。`jit_from_source` 和 `JITContext` 的入口支持相同的模式。可用 `runtime_stats(fn)` 查看模式、执行后端和回退次数。
+
 Pyjiting 是一个实验性的 Python JIT 编译器，也是我的本科毕业论文成果。本项目旨在基于 LLVM 后端（通过 [llvmlite](https://llvmlite.readthedocs.io/)），实现一个轻量、小巧的通用 Python JIT 编译器。
 
 ```python
@@ -313,7 +315,7 @@ pyjiting/
 * `for` 支持 `range`、列表、集合、字典、元组、字符串、二进制序列和一维数组。编译期可确定的零步长会报错。
 * 运行时除以零将抛出 `ZeroDivisionError`；动态步长为 `0` 的 `range` 将通过 JIT 错误 ABI 抛出 `ValueError`。
 * 具有具体返回类型的函数必须在所有控制流分支上返回值。可选、联合及对象返回类型允许隐式返回 `None`。
-* 整数幂运算（`**`）的指数必须为编译期常量（因动态负指数无法推导确定单一的静态返回类型）。
+* 常量整数幂使用原生运算，动态整数指数使用 Python 幂运算。
 * 使用 `@reg` 注册的回调函数必须提供完整的标量或字符串类型注解。回调异常会在最外层 Python 调用点重新抛出，而不会跨越 ctypes ABI。
 * LLVM 函数仍对全局对象值、类型注解、多维数组原生迭代有限制。
 

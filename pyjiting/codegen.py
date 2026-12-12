@@ -223,7 +223,10 @@ class LLVMCodeGen:
                 ty = object_t
             self.local_types[name] = ty
 
+        checked = set()
         for item in self.walk_nodes(node):
+            if isinstance(item, core.Var) and getattr(item, 'check_bound', False):
+                checked.add(item.id)
             if isinstance(item, core.Assign): add_local(item.ref, item.type)
             elif isinstance(item, core.UnpackAssign):
                 for name, ty in zip(item.refs, item.ref_types): add_local(name, ty)
@@ -231,8 +234,13 @@ class LLVMCodeGen:
             elif isinstance(item, core.ForEach): add_local(item.var.id, item.var.type)
         if self.return_type != void_t:
             self.return_slot = self.builder.alloca(to_lltype(self.return_type), name='retval')
+        for name in checked:
+            self.local_types[name] = object_t
         for name, ty in self.local_types.items():
             self.locals[name] = self.builder.alloca(to_lltype(ty), name=name)
+            if name in checked:
+                from .object_runtime import UNBOUND
+                self.builder.store(self._literal_object(UNBOUND), self.locals[name])
         self.error_ptr = self.function.args[-1]
         self.error_ptr.name = 'error'
         if self.return_type != void_t:
@@ -488,7 +496,10 @@ class LLVMCodeGen:
         return descriptor
     def visit_Var(self, node):
         if node.id in self.arrays: return self.locals[node.id]
-        return self.cast(self.builder.load(self.locals[node.id]), self.local_types[node.id], node.type)
+        value = self.builder.load(self.locals[node.id])
+        if getattr(node, 'check_bound', False):
+            value = self._object_call('require_bound', object_pointer, [value, self._literal_object(node.id)])
+        return self.cast(value, self.local_types[node.id], node.type)
 
     def _store_local(self, name, value, source):
         self.builder.store(self.cast(value, source, self.local_types[name]), self.locals[name])
@@ -732,7 +743,7 @@ class LLVMCodeGen:
         false_blocks = []
         for position, (op, comparator) in enumerate(zip(node.ops, node.comparators)):
             right = self.visit(comparator)
-            common = self._common(left_ty, comparator.type)
+            common = object_t if getattr(node, 'box_pattern', False) else self._common(left_ty, comparator.type)
             passed = self._compare(op, self.cast(left, left_ty, common), self.cast(right, comparator.type, common), common)
             current = self.builder.block
             if position == len(node.ops) - 1:

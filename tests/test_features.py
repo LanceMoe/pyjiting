@@ -191,15 +191,15 @@ def test_parser_reports_unsupported_constant_and_location():
         ASTVisitor()(capture)
 
 
-def test_integer_power_rejects_dynamic_exponent():
+def test_integer_power_supports_dynamic_exponent():
     @jit
     def unsupported(base, exponent):
         return base ** exponent
-    with pytest.raises(InferError, match='constant exponent'):
-        unsupported(2, 3)
+    assert unsupported(2, 3) == 8
+    assert unsupported(2, -3) == 0.125
 
 
-def test_annotations_and_missing_return_paths_are_rejected():
+def test_annotations_and_implicit_none():
     @jit
     def string_annotated(value: 'int') -> 'int':
         return value + 1
@@ -211,5 +211,4 @@ def test_annotations_and_missing_return_paths_are_rejected():
         if value:
             return 1
 
-    with pytest.raises(InferError, match='path without return'):
-        missing_return(1)
+    assert missing_return(1) == 1 and missing_return(0) is None

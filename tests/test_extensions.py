@@ -116,12 +116,13 @@ def test_concurrent_first_specializations_are_isolated():
     assert results == [value + value for value in values]
 
 
-def test_loop_only_assignment_is_not_available_after_the_loop():
+def test_loop_only_assignment_requires_a_nonempty_loop():
     @jit
     def invalid(limit):
         for value in range(limit):
             result = value
         return result
 
-    with pytest.raises(InferError, match='unknown variable result'):
-        invalid(1)
+    assert invalid(2) == 1
+    with pytest.raises(UnboundLocalError, match='result'):
+        invalid(0)

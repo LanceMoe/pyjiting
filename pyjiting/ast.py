@@ -177,6 +177,7 @@ class Assert(Node):
 
 
 class Fun(Node):
+    mode: str = 'native'
     runtime_state: Any
     python_calls: int
     fallback_calls: int

@@ -47,9 +47,9 @@ def test_no_undefined_values_from_loop_edges():
                 return x
             return -1
     ''')
-    with pytest.raises(InferError, match='path without return'):
-        f(True)
-    with pytest.raises(InferError, match='unknown variable'):
+    assert f(True) is None and f(False) == 7
+    assert g(1) == 5
+    with pytest.raises(UnboundLocalError):
         g(0)
 
 

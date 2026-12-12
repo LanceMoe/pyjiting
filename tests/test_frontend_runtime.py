@@ -73,7 +73,7 @@ def test_inference_fallback_has_structured_reason_and_honors_always_policy():
     def mixed_return(value):
         if value > 0:
             return value
-        return 'negative'
+        return value in 'negative'
 
     with warnings.catch_warnings(record=True) as captured:
         warnings.simplefilter('always')

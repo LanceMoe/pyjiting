@@ -344,7 +344,7 @@ def compile_specialization(tree, arg_types):
             if callee_tree is None: return None, None
             if getattr(callee_tree, 'runtime_state', default_runtime) is not state:
                 raise InferError('JIT functions from different runtime contexts cannot call each other', tree)
-            if (callee_tree.python_features or
+            if (callee_tree.python_features or callee_tree.mode == 'python' or
                     getattr(callee_tree, 'direct_positional_count', None) != len(call_arg_types)):
                 return None, candidate
             compile_specialization(callee_tree, call_arg_types)
@@ -426,6 +426,11 @@ def fallback_reason(error):
     return 'frontend'
 
 
+def validate_mode(mode):
+    if mode not in ('native', 'python'):
+        raise ValueError("mode must be 'native' or 'python'")
+
+
 def validate_fallback_warning(value):
     if value not in ('once', 'always', 'ignore'):
         raise ValueError("fallback_warning must be 'once', 'always', or 'ignore'")
@@ -442,6 +447,8 @@ def _wrapper_for_tree(tree, fn, fallback=False, max_specializations=DEFAULT_MAX_
                       fallback_warning='once'):
     validate_specialization_limit(max_specializations)
     validate_fallback_warning(fallback_warning)
+    if tree.mode == 'python' and not fallback:
+        fallback, fallback_warning = True, 'ignore'
     tree.max_specializations = max_specializations
     ensure_compilation_unit(tree)
     warned = False
@@ -484,9 +491,15 @@ def _wrapper_for_tree(tree, fn, fallback=False, max_specializations=DEFAULT_MAX_
     def wrapper(*args, **kwargs):
         state.ensure_open()
         if python_features:
+            frontend_error = getattr(tree, 'frontend_error', None)
+            if frontend_error:
+                warn_fallback(frontend_error)
             result = fn(*args, **kwargs)
             with state.cache_lock:
-                tree.python_calls += 1
+                if frontend_error:
+                    tree.fallback_calls += 1
+                else:
+                    tree.python_calls += 1
             return result
         normalized = normalize_args(args, kwargs)
         try:
@@ -535,28 +548,30 @@ def _wrapper_for_tree(tree, fn, fallback=False, max_specializations=DEFAULT_MAX_
     return wrapper
 
 
-def _jit_with_state(state, fn: Any = None, *, fallback: bool = False,
+def _jit_with_state(state, fn: Any = None, *, mode: str = 'native', fallback: bool = False,
                     max_specializations: int | None = DEFAULT_MAX_SPECIALIZATIONS,
                     fallback_warning: str = 'once') -> Any:
     state.ensure_open()
     validate_specialization_limit(max_specializations)
     validate_fallback_warning(fallback_warning)
+    validate_mode(mode)
     if fn is None:
         return lambda decorated: _jit_with_state(
-            state, decorated, fallback=fallback, max_specializations=max_specializations,
+            state, decorated, mode=mode, fallback=fallback, max_specializations=max_specializations,
             fallback_warning=fallback_warning)
     if isinstance(fn, str):
-        return _jit_from_source_with_state(state, fn, max_specializations=max_specializations,
+        return _jit_from_source_with_state(state, fn, mode=mode, max_specializations=max_specializations,
                                            fallback=fallback, fallback_warning=fallback_warning)
     try:
-        tree = ASTVisitor()(fn)
+        tree = ASTVisitor(mode)(fn)
     except CompileError as error:
-        if not fallback:
+        if not fallback and mode == 'native':
             raise
         from .ast import Fun
         fallback_error = error
         tree = Fun(fn.__name__, [], [])
         tree.runtime_state = state
+        tree.mode = mode
         tree.python_features = ('frontend fallback',)
         tree.python_calls = tree.fallback_calls = 0
         ensure_compilation_unit(tree)
@@ -567,7 +582,7 @@ def _jit_with_state(state, fn: Any = None, *, fallback: bool = False,
             nonlocal warned
             state.ensure_open()
             warned = emit_fallback_warning(
-                fallback_warning, warned, fn.__qualname__, fallback_error, stacklevel=2)
+                fallback_warning if fallback else 'ignore', warned, fn.__qualname__, fallback_error, stacklevel=2)
             result = fn(*args, **kwargs)
             with state.cache_lock:
                 tree.fallback_calls += 1
@@ -584,36 +599,38 @@ def _jit_with_state(state, fn: Any = None, *, fallback: bool = False,
 
 
 @overload
-def jit(fn: Callable[P, R], *, fallback: bool = False,
+def jit(fn: Callable[P, R], *, mode: str = 'native', fallback: bool = False,
         max_specializations: int | None = DEFAULT_MAX_SPECIALIZATIONS,
         fallback_warning: str = 'once') -> Callable[P, R]: ...
 
 
 @overload
-def jit(fn: None = None, *, fallback: bool = False,
+def jit(fn: None = None, *, mode: str = 'native', fallback: bool = False,
         max_specializations: int | None = DEFAULT_MAX_SPECIALIZATIONS, fallback_warning: str = 'once'
         ) -> Callable[[Callable[P, R]], Callable[P, R]]: ...
 
 
 @overload
-def jit(fn: str, *, fallback: bool = False,
+def jit(fn: str, *, mode: str = 'native', fallback: bool = False,
         max_specializations: int | None = DEFAULT_MAX_SPECIALIZATIONS,
         fallback_warning: str = 'once') -> Any: ...
 
 
-def jit(fn: Any = None, *, fallback: bool = False,
+def jit(fn: Any = None, *, mode: str = 'native', fallback: bool = False,
         max_specializations: int | None = DEFAULT_MAX_SPECIALIZATIONS,
         fallback_warning: str = 'once') -> Any:
-    return _jit_with_state(default_runtime, fn, fallback=fallback,
+    return _jit_with_state(default_runtime, fn, mode=mode, fallback=fallback,
                            max_specializations=max_specializations, fallback_warning=fallback_warning)
 
 
-def _jit_from_source_with_state(state, source, *, namespace=None,
+def _jit_from_source_with_state(state, source, *, namespace=None, mode='native',
                                 max_specializations=DEFAULT_MAX_SPECIALIZATIONS,
                                 fallback=False, fallback_warning='once'):
     state.ensure_open()
     validate_specialization_limit(max_specializations)
-    tree = ASTVisitor()(source, namespace=namespace)
+    validate_mode(mode)
+    validate_fallback_warning(fallback_warning)
+    tree = ASTVisitor(mode, allow_fallback=fallback)(source, namespace=namespace)
     tree.symbol = f'jit_source_{hashlib.sha256(source.encode()).hexdigest()[:16]}'
     tree.namespace = namespace if namespace is not None else {}
     tree.runtime_state = state
@@ -635,9 +652,11 @@ def _jit_from_source_with_state(state, source, *, namespace=None,
     return wrapper
 
 
-def jit_from_source(source, *, namespace=None, max_specializations=DEFAULT_MAX_SPECIALIZATIONS):
+def jit_from_source(source, *, namespace=None, mode='native', fallback=False, fallback_warning='once',
+                    max_specializations=DEFAULT_MAX_SPECIALIZATIONS):
     return _jit_from_source_with_state(
-        default_runtime, source, namespace=namespace, max_specializations=max_specializations)
+        default_runtime, source, namespace=namespace, mode=mode, fallback=fallback,
+        fallback_warning=fallback_warning, max_specializations=max_specializations)
 
 
 setattr(jit, 'from_source', jit_from_source)
@@ -666,6 +685,7 @@ def runtime_stats(function=None):
                 'calls': tree.python_calls + tree.fallback_calls + sum(state.specialization_metrics[key]['calls'] for key in keys),
                 'fallback_calls': tree.fallback_calls,
                 'backend': backend,
+                'mode': tree.mode,
                 'python_features': tree.python_features,
                 'signatures': tuple(MappingProxyType(dict(state.specialization_metrics[key])) for key in keys),
                 'failures': tuple(
@@ -742,17 +762,17 @@ class JITContext:
         self._state = RuntimeState(
             max_specializations=max_specializations, max_modules=max_modules)
 
-    def jit(self, fn=None, *, fallback: bool = False,
+    def jit(self, fn=None, *, mode: str = 'native', fallback: bool = False,
             max_specializations: int | None = DEFAULT_MAX_SPECIALIZATIONS,
             fallback_warning: str = 'once'):
-        return _jit_with_state(self._state, fn, fallback=fallback,
+        return _jit_with_state(self._state, fn, mode=mode, fallback=fallback,
                                max_specializations=max_specializations,
                                fallback_warning=fallback_warning)
 
-    def from_source(self, source, *, namespace=None,
+    def from_source(self, source, *, namespace=None, mode='native', fallback=False, fallback_warning='once',
                     max_specializations=DEFAULT_MAX_SPECIALIZATIONS):
         return _jit_from_source_with_state(
-            self._state, source, namespace=namespace,
+            self._state, source, namespace=namespace, mode=mode, fallback=fallback, fallback_warning=fallback_warning,
             max_specializations=max_specializations)
 
     def reg(self, fn):

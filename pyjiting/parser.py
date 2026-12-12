@@ -52,12 +52,17 @@ def get_type_hint(annotation):
         return str_t
     if annotation is object or annotation is typing.Any:
         return object_t
+    if isinstance(annotation, typing.TypeVar):
+        return object_t
     if user_class(annotation):
         return InstanceType(annotation)
     origin = typing.get_origin(annotation)
     for python_type, container_type in BOXED_TYPES.items():
         if annotation is python_type or origin is python_type and origin is not tuple:
             return container_type
+    if origin in (typing.Literal, typing.Annotated, typing.get_origin(typing.Sequence),
+                  typing.get_origin(typing.Mapping), typing.get_origin(typing.Iterable)):
+        return object_t
     if origin in (types.UnionType, typing.Union):
         return object_t if all(get_type_hint(member) is not None for member in typing.get_args(annotation)) else None
     if annotation is Callable or origin is Callable:
@@ -90,6 +95,8 @@ def get_type_hint(annotation):
     if isinstance(annotation, ast.Subscript):
         name = getattr(annotation.value, 'id', getattr(annotation.value, 'attr', None))
         members = annotation.slice.elts if isinstance(annotation.slice, ast.Tuple) else [annotation.slice]
+        if name in ('Literal', 'Annotated', 'Sequence', 'Mapping', 'Iterable'):
+            return object_t
         if name in ('Optional', 'Union'):
             return object_t if all(get_type_hint(member) is not None for member in members) else None
         container = get_type_hint(annotation.value)
@@ -121,6 +128,10 @@ def is_dynamic_array_annotation(annotation):
 
 
 class ASTVisitor(ast.NodeVisitor):
+    def __init__(self, mode='native', *, allow_fallback=False):
+        self.python_mode = mode == 'python'
+        self.allow_fallback = allow_fallback or self.python_mode
+
     def __call__(self, source, *, namespace=None):
         self._evaluated_annotations = {}
         self._constants = {}
@@ -174,7 +185,15 @@ class ASTVisitor(ast.NodeVisitor):
             for item in node.body if isinstance(item, (ast.Import, ast.ImportFrom))
             for alias in item.names
         }
-        function = self._visit_function(definition)
+        try:
+            function = self._visit_function(definition)
+        except CompileError as error:
+            if not self.allow_fallback:
+                raise
+            function = core.Fun(definition.name, [], [], source=definition)
+            function.python_features = ('frontend fallback',)
+            setattr(function, 'frontend_error', error)
+        function.mode = 'python' if self.python_mode else 'native'
         function.definition = definition
         function.source_imports = [item for item in node.body if isinstance(item, (ast.Import, ast.ImportFrom))]
         function.closure_cells = self._closure_cells
@@ -223,6 +242,9 @@ class ASTVisitor(ast.NodeVisitor):
             return function
         args = []
         for arg in parameters:
+            if self.python_mode:
+                args.append(core.Var(arg.arg, object_t, arg))
+                continue
             if arg is node.args.vararg or arg is node.args.kwarg:
                 args.append(core.Var(arg.arg, tuple_t if arg is node.args.vararg else dict_t, arg))
                 continue
@@ -247,6 +269,10 @@ class ASTVisitor(ast.NodeVisitor):
         return function
 
     def _annotation(self, annotation):
+        if self.python_mode:
+            return object_t
+        if isinstance(annotation, ast.Name) and isinstance(self._namespace.get(annotation.id), typing.TypeVar):
+            return object_t
         name = annotation.id if isinstance(annotation, ast.Name) else annotation
         if isinstance(name, str) and user_class(self._namespace.get(name)):
             return InstanceType(self._namespace[name])
@@ -323,6 +349,8 @@ class ASTVisitor(ast.NodeVisitor):
         if node.id in self._comp_locals:
             return core.Var(self._comp_locals[node.id], source=node)
         if isinstance(node.ctx, ast.Load) and node.id not in self._local_names and node.id in self._constants:
+            if self.python_mode or isinstance(self._constants[node.id], (list, dict, set, bytearray, np.ndarray)):
+                return core.Global(node.id, node)
             if any(self._constants[node.id] is kind for kind in _TYPE_NAMES.values()):
                 return core.LitObject(self._constants[node.id], node)
             if callable(self._constants[node.id]) or self._constants[node.id] is np:
@@ -337,11 +365,15 @@ class ASTVisitor(ast.NodeVisitor):
         return core.Var(node.id, source=node)
 
     def visit_Constant(self, node):
+        if self.python_mode:
+            return core.LitObject(node.value, node)
         if node.value is None: return core.LitNone(node)
         return self._literal(node.value, node)
 
     def visit_JoinedStr(self, node):
-        return core.JoinedStr([self.visit(part) for part in node.values], node)
+        # Format specs and separators use the string ABI even in object mode.
+        return core.JoinedStr([core.LitStr(part.value, part) if isinstance(part, ast.Constant)
+                               else self.visit(part) for part in node.values], node)
 
     def visit_FormattedValue(self, node):
         return core.FormattedValue(self.visit(node.value),
@@ -437,6 +469,9 @@ class ASTVisitor(ast.NodeVisitor):
         return core.Prim(opname, [self.visit(node.left), self.visit(node.right)], node)
 
     def visit_UnaryOp(self, node):
+        if (not self.python_mode and isinstance(node.op, ast.USub) and isinstance(node.operand, ast.Constant)
+                and type(node.operand.value) is int and node.operand.value == 1 << 63):
+            return core.LitInt(-(1 << 63), node)
         if isinstance(node.op, ast.USub): return core.Prim('neg#', [self.visit(node.operand)], node)
         if isinstance(node.op, ast.UAdd): return core.Prim('pos#', [self.visit(node.operand)], node)
         if isinstance(node.op, ast.Invert): return core.Prim('invert#', [self.visit(node.operand)], node)
@@ -482,7 +517,7 @@ class ASTVisitor(ast.NodeVisitor):
         return self._for_loop(variable, node.iter, body, node.orelse, node)
 
     def _for_loop(self, variable, iterable, body, orelse, node):
-        if not (isinstance(iterable, ast.Call) and isinstance(iterable.func, ast.Name)
+        if self.python_mode or not (isinstance(iterable, ast.Call) and isinstance(iterable.func, ast.Name)
                 and iterable.func.id in ('range', 'xrange')
                 and iterable.func.id not in self._local_names
                 and iterable.func.id not in self._comp_locals
@@ -585,6 +620,8 @@ class ASTVisitor(ast.NodeVisitor):
                     and self._is_builtin(owner)):
                 class_method = qualified
         args = self._items(node.args)
+        if self.python_mode:
+            return core.Invoke(self.visit(node.func), args, names, values, node)
         if isinstance(node.func, ast.Attribute):
             if isinstance(node.func.value, ast.Name):
                 module_name = node.func.value.id
@@ -592,8 +629,9 @@ class ASTVisitor(ast.NodeVisitor):
             else:
                 module_value = None
             if module_value is math and module_name not in self._local_names and not names and not expanded:
-                if node.func.attr not in MATH_FUNCTIONS:
-                    raise CompileError(f'unsupported math function {node.func.attr!r}', node.func)
+                if node.func.attr not in MATH_FUNCTIONS or node.func.attr == 'log' and len(args) == 2:
+                    return core.Invoke(core.Attribute(core.Global(module_name, node), node.func.attr, node.func),
+                                       args, names, values, node)
                 return core.CallFunc(core.Var(f'math.{node.func.attr}', source=node.func), args, node)
             if class_method:
                 return core.MethodCall(None, class_method, args, names, values, node)
@@ -613,6 +651,10 @@ class ASTVisitor(ast.NodeVisitor):
         if name in self._local_names or name in self._comp_locals:
             return core.Invoke(self.visit(node.func), args, names, values, node)
         binding = self._bindings.get(name, self._namespace.get(name))
+        if (name != self._function_name and callable(binding) and not hasattr(binding, '__pyjiting_tree__')):
+            from .registry import registration_id
+            if registration_id(binding) is None:
+                return core.Invoke(core.Global(name, node.func), args, names, values, node)
         if (name in self._imports or user_class(binding) or isinstance(binding, np.ufunc)
                 or getattr(binding, '__module__', None) == 'numpy'):
             return core.Invoke(core.Global(name, node.func), args, names, values, node)

@@ -2,6 +2,15 @@
 
 All notable changes to Pyjiting are documented in this file.
 
+## 0.8.0
+
+- Default to speed-first `mode="native"`. `mode="python"` compiles control flow
+  with Python objects, live globals and arbitrary precision arithmetic. Unsupported
+  specializations can execute the original function before any user code runs.
+- Support common typing annotations, changing local types, implicit None,
+  dynamic powers, loop locals, recursion, ordinary helpers and extended math calls.
+- Expose mode and fallback options across decorator, source and context APIs.
+
 ## 0.7.1
 
 - Preserve the selected operand in mixed numeric returns, branches and short circuits.

@@ -2,6 +2,8 @@
 
 # Pyjiting
 
+`@jit` defaults to `mode="native"` for speed, with fixed-width arithmetic and frozen scalar globals. Use `@jit(mode="python")` for Python object arithmetic, arbitrary-size integers and live globals. This mode uses LLVM control flow where supported and otherwise runs the original function. `jit_from_source` and `JITContext` accept the same modes. Check `runtime_stats(fn)` for the mode, backend and fallback counts.
+
 Read-only loops over homogeneous plain `int` or `float` lists can use packed
 Int64 (wrapping) or Double buffers. Each call checks and copies its inputs.
 Simple numeric comprehensions materialize their result in a single batch.
@@ -309,7 +311,7 @@ This is a research/educational project, not a production JIT. Among others:
 - `for` supports `range`, lists, sets, dictionaries, tuples, strings, binary sequences, and one-dimensional arrays. A constant zero range step is rejected during compilation.
 - Runtime division by zero raises `ZeroDivisionError`; a dynamic zero range step raises `ValueError` through the JIT error-status ABI.
 - Functions with a specific return type must return on every control-flow path. Optional, union, and object returns can fall through to `None`.
-- Integer power requires a compile-time constant exponent because a dynamic negative exponent has no single static return type.
+- Constant integer powers use native arithmetic. Dynamic integer exponents use Python power semantics.
 - Registered (`@reg`) functions need supported scalar or string annotations. Callback exceptions are re-raised at the outer Python call site; they do not cross the ctypes ABI.
 - LLVM functions still have restrictions on global object values, type annotations, and native multidimensional array iteration.
 # Special thanks
