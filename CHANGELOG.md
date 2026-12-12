@@ -2,6 +2,14 @@
 
 All notable changes to Pyjiting are documented in this file.
 
+## 0.10.0
+
+- Lower assignment expressions, immediate lambdas, simple imports, explicit raises and single-clause generator
+  reductions in native mode. `any` and `all` stop at the first decisive item.
+- Compile sequence, mapping and capture case dispatch and guards to LLVM.
+  Isolated CPython probes implement Python pattern protocols. Escaping generators,
+  class patterns, exception handlers and frame-dependent constructs retain CPython.
+
 ## 0.9.0
 
 - Specialize arrays by rank and add signed/unsigned narrow loads and boolean

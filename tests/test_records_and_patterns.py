@@ -147,7 +147,7 @@ def test_match_evaluates_subject_once_and_respects_singletons_and_guards():
             match x:
                 case [y, *_]: return y
     ''')
-    assert unpack([7, 1]) == 7 and runtime_stats(unpack)['backend'] == 'cpython'
+    assert unpack([7, 1]) == 7 and runtime_stats(unpack)['backend'] == 'llvm'
 
 
 def test_inference_uses_only_reachable_branch_environments():

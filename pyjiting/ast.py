@@ -36,6 +36,10 @@ class Assign(Node):
         super().__init__(source); self.ref = ref; self.value = value; self.annotation = annotation
 
 
+class NamedExpr(Assign):
+    """An assignment whose expression value is consumed in the same block."""
+
+
 class UnpackAssign(Node):
     _fields = ('refs', 'value', 'star')
     def __init__(self, refs, value, source=None, *, star=None):
@@ -242,11 +246,15 @@ class LitDict(LitList):
     pass
 
 
-class Comprehension(Node):
+class BlockExpr(Node):
     _fields = ('body', 'result')
     def __init__(self, body, result, source=None):
         super().__init__(source)
         self.body, self.result = body, result
+
+
+class Comprehension(BlockExpr):
+    pass
 
 
 class LitNone(Node):

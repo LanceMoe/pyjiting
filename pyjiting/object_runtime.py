@@ -60,6 +60,10 @@ def _require_bound(value, name):
     return value
 
 
+def raise_exception(exc):
+    raise exc
+
+
 def _assert_failed(*message):
     raise AssertionError(*message)
 

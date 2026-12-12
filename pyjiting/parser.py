@@ -9,6 +9,7 @@ from collections.abc import Callable
 from textwrap import dedent
 
 from . import ast as core
+from . import patterns
 from .errors import CompileError
 from .intrinsics import (DICT_METHODS, FRAME_BUILTINS, FUNCTION_INTRINSICS, LIST_METHODS,
                          MATH_CONSTANTS, MATH_FUNCTIONS, OBJECT_BUILTINS,
@@ -28,7 +29,7 @@ _TYPE_NAMES = {kind.__name__: kind for kind in (*BOXED_TYPES, int, float, bool, 
 _PYTHON_STATEMENTS = (
     ast.AsyncFor, ast.AsyncFunctionDef, ast.AsyncWith, ast.Await,
     ast.ClassDef, ast.FunctionDef, ast.GeneratorExp, ast.Global, ast.Import,
-    ast.ImportFrom, ast.Lambda, ast.NamedExpr, ast.Nonlocal, ast.Raise, ast.Try,
+    ast.ImportFrom, ast.Lambda, ast.Nonlocal, ast.Try,
     ast.TryStar, ast.TypeAlias, ast.With, ast.Yield, ast.YieldFrom,
 )
 
@@ -212,6 +213,10 @@ class ASTVisitor(ast.NodeVisitor):
         def local_assignments(item):
             if isinstance(item, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
                 return
+            if isinstance(item, (ast.MatchAs, ast.MatchStar)) and item.name:
+                self._local_names.add(item.name)
+            if isinstance(item, ast.MatchMapping) and item.rest:
+                self._local_names.add(item.rest)
             if isinstance(item, ast.Name) and isinstance(item.ctx, (ast.Store, ast.Del)):
                 self._local_names.add(item.id)
             for child in ast.iter_child_nodes(item):
@@ -226,8 +231,38 @@ class ASTVisitor(ast.NodeVisitor):
             python_features.add('AsyncFunctionDef')
         if node.type_params:
             python_features.add('type parameters')
+        self._reductions = {}
+        self._inline_lambdas = set()
         for statement in node.body:
             for item in ast.walk(statement):
+                if (not self.python_mode and isinstance(item, ast.Call) and isinstance(item.func, ast.Name)
+                        and item.func.id in ('sum', 'any', 'all') and self._is_builtin(item.func.id)
+                        and item.func.id not in self._local_names and len(item.args) == 1 and not item.keywords
+                        and isinstance(item.args[0], ast.GeneratorExp) and len(item.args[0].generators) == 1
+                        and not item.args[0].generators[0].is_async):
+                    self._reductions[item.args[0]] = item.func.id
+                if isinstance(item, ast.Call) and isinstance(item.func, ast.Lambda):
+                    signature = item.func.args
+                    if (not item.keywords and not signature.defaults and not signature.kwonlyargs
+                            and not signature.vararg and not signature.kwarg
+                            and len(signature.posonlyargs) + len(signature.args) == len(item.args)
+                            and not any(isinstance(a, ast.Starred) for a in item.args)
+                            and not any(isinstance(a, ast.NamedExpr) for a in ast.walk(item.func))):
+                        self._inline_lambdas.add(item.func)
+                if isinstance(item, ast.Lambda) and item in self._inline_lambdas:
+                    continue
+                if isinstance(item, ast.Import) and all('.' not in alias.name for alias in item.names):
+                    self._local_names.update(alias.asname or alias.name for alias in item.names)
+                    continue
+                if isinstance(item, ast.GeneratorExp) and item in self._reductions:
+                    continue
+                if isinstance(item, ast.Raise) and (item.exc is None or item.cause is not None):
+                    python_features.add('Raise')
+                if isinstance(item, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp, ast.BoolOp,
+                                     ast.IfExp, ast.Compare)) and any(isinstance(n, ast.NamedExpr) for n in ast.walk(item)):
+                    # A skipped assignment can introduce a genuinely unbound name.
+                    if not isinstance(item, ast.Compare) or len(item.ops) > 1:
+                        python_features.add('conditional expression binding')
                 if isinstance(item, _PYTHON_STATEMENTS):
                     python_features.add(type(item).__name__)
                 elif (isinstance(item, ast.Name) and isinstance(item.ctx, ast.Load)
@@ -236,7 +271,7 @@ class ASTVisitor(ast.NodeVisitor):
                 elif isinstance(item, (ast.Attribute, ast.Name)) and isinstance(item.ctx, ast.Del):
                     python_features.add('del name or attribute')
                 elif isinstance(item, ast.Match) and not all(
-                        self._literal_pattern(case.pattern) for case in item.cases):
+                        patterns.supported(case.pattern) for case in item.cases):
                     python_features.add('Match')
                 elif isinstance(item, ast.AnnAssign) and item.value is None:
                     python_features.add('annotation without a value')
@@ -305,7 +340,31 @@ class ASTVisitor(ast.NodeVisitor):
         condition.literal_pattern = True
         return condition
 
+    def _structural_match(self, node):
+        # One subject evaluation and one probe per attempted case. Keep guard
+        # bindings visible to the case body even when a guard rejects a match.
+        subject, done = self._temporary('subject'), self._temporary('matched')
+        statements: list[core.Node] = [core.Assign(subject, self.visit(node.subject), object_t, node),
+                      core.Assign(done, core.LitBool(False, node), source=node)]
+        for case in node.cases:
+            probe, names = patterns.compile_pattern(case.pattern)
+            key = self._temporary('captures')
+            call = core.Invoke(core.LitObject(probe, node), [core.Var(subject)], [], [], node)
+            attempt = core.Assign(key, call, source=node)
+            success = core.Compare(core.Var(key), ['isnot#'], [core.LitNone(node)], node)
+            bindings = [core.Assign(name, core.Index(core.Var(key), [core.LitInt(j)], node), source=node)
+                        for j, name in enumerate(names)]
+            body = [core.Assign(done, core.LitBool(True), source=node), *(self.visit(s) for s in case.body)]
+            if case.guard is not None:
+                body = [core.If(self.visit(case.guard), body, [], node)]
+            matched = core.If(success, bindings + body, [], node)
+            pending = core.Prim('not#', [core.Var(done)], node)
+            statements.append(core.If(pending, [attempt, matched], [], node))
+        return statements
+
     def visit_Match(self, node):
+        if any(not self._literal_pattern(case.pattern) for case in node.cases):
+            return self._structural_match(node)
         subject = self._temporary('subject')
         assign = core.Assign(subject, self.visit(node.subject), source=node)
         otherwise = []
@@ -319,6 +378,15 @@ class ASTVisitor(ast.NodeVisitor):
                 test = core.Prim('and#', [test, self.visit(case.guard)], case.pattern)
             otherwise = [core.If(test, body, otherwise, case.pattern)]
         return [assign, *otherwise]
+
+    def visit_NamedExpr(self, node):
+        return core.NamedExpr(node.target.id, self.visit(node.value), source=node)
+
+    def visit_Raise(self, node):
+        assert node.exc is not None
+        from .object_runtime import raise_exception
+        return core.Expr(core.Invoke(core.LitObject(raise_exception, node),
+                                     [self.visit(node.exc)], [], [], node), node)
 
     def visit_Assert(self, node):
         if not __debug__:
@@ -542,6 +610,10 @@ class ASTVisitor(ast.NodeVisitor):
         self._temporary_count += 1
         return f'${role}.{self._temporary_count}'
 
+    def _generator_reduction(self, node, operation):
+        initial = core.LitInt(0, node) if operation == 'sum' else core.LitBool(operation == 'all', node)
+        return self._comprehension(node, initial, operation, [node.elt])
+
     def visit_ListComp(self, node):
         return self._comprehension(node, core.LitList([], node), 'append', [node.elt])
 
@@ -558,6 +630,14 @@ class ASTVisitor(ast.NodeVisitor):
 
         def clause(index):
             if index == len(node.generators):
+                if method in ('sum', 'any', 'all'):
+                    expression = self.visit(elements[0])
+                    if method == 'sum':
+                        add = core.Prim('add#', [core.Var(result_name), expression], node)
+                        return core.Assign(result_name, add, source=node)
+                    stop = expression if method == 'any' else core.Prim('not#', [expression], node)
+                    update = core.Assign(result_name, core.LitBool(method == 'any'), source=node)
+                    return core.If(stop, [update, core.Break(node)], [], node)
                 call = core.MethodCall(result, method, [self.visit(item) for item in elements], [], [], node)
                 return core.Expr(call, node)
             generator = node.generators[index]
@@ -613,7 +693,31 @@ class ASTVisitor(ast.NodeVisitor):
         builtin = getattr(builtins, name)
         return self._bindings.get(name, self._namespace.get(name, builtin)) is builtin
 
+    def visit_Import(self, node):
+        return [core.Assign(alias.asname or alias.name,
+                            core.Invoke(core.Global('__import__'), [core.LitStr(alias.name)], [], [], node),
+                            source=node) for alias in node.names]
+
+    def _inline_lambda(self, node):
+        signature = node.func.args
+        names = [*signature.posonlyargs, *signature.args]
+        values = [self.visit(arg) for arg in node.args]
+        outer = self._comp_locals.copy()
+        statements = []
+        try:
+            for param, value in zip(names, values):
+                name = self._temporary('lambda')
+                self._comp_locals[param.arg] = name
+                statements.append(core.Assign(name, value, source=node))
+            return core.BlockExpr(statements, self.visit(node.func.body), node)
+        finally:
+            self._comp_locals = outer
+
     def visit_Call(self, node):
+        if node.func in self._inline_lambdas:
+            return self._inline_lambda(node)
+        if node.args and node.args[0] in self._reductions:
+            return self._generator_reduction(node.args[0], self._reductions[node.args[0]])
         names, values = self._keywords(node)
         expanded = any(isinstance(arg, ast.Starred) for arg in node.args)
         class_method = None

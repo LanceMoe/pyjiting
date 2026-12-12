@@ -198,13 +198,15 @@ class TypeInferencer:
         node.type = self.visit(node.value)
         return node.type
 
-    def visit_Comprehension(self, node):
+    def visit_BlockExpr(self, node):
         before = self.env.copy()
         for statement in node.body:
             self._visit_statement(statement)
         node.type = self.visit(node.result)
         self.env = before
         return node.type
+
+    visit_Comprehension = visit_BlockExpr
 
     def visit_Global(self, node):
         node.type = object_t
@@ -251,6 +253,10 @@ class TypeInferencer:
             expected = double64_t
         node.type = self._assignment_type(node.ref, value_ty, expected, node)
         self.env[node.ref] = node.type
+
+    def visit_NamedExpr(self, node):
+        self.visit_Assign(node)
+        return node.type
 
     def visit_UnpackAssign(self, node):
         value_ty = self.visit(node.value)

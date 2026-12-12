@@ -384,6 +384,10 @@ class LLVMCodeGen:
             self.builder.store(self.cast(item, object_t, element), address)
         return pointer
 
+    def visit_BlockExpr(self, node):
+        self.visit(node.body)
+        return self.visit(node.result)
+
     def visit_Comprehension(self, node):
         loop = node.body[1]
         if isinstance(node.body[0].value, core.LitList):
@@ -589,6 +593,11 @@ class LLVMCodeGen:
     def visit_Assign(self, node):
         value = self.visit(node.value); value = self.cast(value, node.value.type, node.type)
         self._store_local(node.ref, value, node.type)
+
+    def visit_NamedExpr(self, node):
+        value = self.cast(self.visit(node.value), node.value.type, node.type)
+        self._store_local(node.ref, value, node.type)
+        return value
 
     def visit_UnpackAssign(self, node):
         value = self.visit(node.value)
