@@ -1,6 +1,7 @@
 import ast
 import copy
 from types import CellType
+from typing import Any
 
 
 class Node(ast.AST):
@@ -159,6 +160,9 @@ class Attribute(Node):
 
 
 class Fun(Node):
+    runtime_state: Any
+    python_calls: int
+    fallback_calls: int
     _fields = ('fname', 'args', 'body')
     python_features: tuple[str, ...] = ()
     direct_positional_count: int | None = None

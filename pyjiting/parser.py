@@ -127,6 +127,7 @@ class ASTVisitor(ast.NodeVisitor):
         self._loop_depth = 0
         self._closure_cells = {}
         self._namespace = namespace if namespace is not None else {}
+        self._source_namespace = isinstance(source, str) and namespace is not None
         if isinstance(source, (types.FunctionType, types.LambdaType, types.ModuleType)):
             if isinstance(source, (types.FunctionType, types.LambdaType)):
                 try:
@@ -269,7 +270,7 @@ class ASTVisitor(ast.NodeVisitor):
         if isinstance(node.ctx, ast.Load) and node.id in _TYPE_NAMES and self._is_builtin(node.id):
             return core.LitObject(_TYPE_NAMES[node.id], node)
         if (isinstance(node.ctx, ast.Load) and node.id not in self._local_names
-                and (node.id in self._namespace or hasattr(builtins, node.id))):
+                and (self._source_namespace or node.id in self._namespace or hasattr(builtins, node.id))):
             return core.Global(node.id, node)
         return core.Var(node.id, source=node)
 

@@ -19,7 +19,7 @@ from .types import (PYTHON_TYPES, TupleType, bool_t, double64_t, float32_t, int3
                     none_t, object_t, shape_t, str_t, tuple_t, void_t)
 from .string_runtime import (StringPointer, allocation_address, callback_address,
                              literal_address, make_string, set_pending_exception,
-                             to_python)
+                             to_python, validate_arrays)
 
 
 ir_i1 = ir.IntType(1)
@@ -529,9 +529,10 @@ class LLVMCodeGen:
             value, key = self._object_subscript(node)
             self._object_call('setitem', ir_void, [value, key, rhs])
             return
+        rhs = self.visit(node.rhs)
         address, element = self._index_address(node.value, node.indices)
         self._guard_array_writeable(node.value)
-        value = self.cast(self.visit(node.rhs), node.rhs.type, element)
+        value = self.cast(rhs, node.rhs.type, element)
         self.builder.store(value, address, align=1)
 
     def visit_AugStoreIndex(self, node):
@@ -543,7 +544,6 @@ class LLVMCodeGen:
             self._object_call('setitem', ir_void, [value, key, result])
             return
         address, element = self._index_address(node.value, node.indices)
-        self._guard_array_writeable(node.value)
         left = self.cast(self.builder.load(address, align=1), element, node.operand_type)
         right = self.cast(self.visit(node.rhs), node.rhs.type, node.operand_type)
         if node.fn == 'add#': result = self.builder.fadd(left, right) if is_float(node.type) else self.builder.add(left, right)
@@ -554,7 +554,7 @@ class LLVMCodeGen:
             result = self.builder.fdiv(self.cast(left, node.operand_type, node.type), self.cast(right, node.operand_type, node.type))
         elif node.fn == 'floordiv#':
             self.guard_nonzero(right, node.operand_type, ERROR_DIVISION_BY_ZERO)
-            result = self.builder.call(self._llvm_floor(node.type), [self.builder.fdiv(left, right)]) if is_float(node.type) else self._integer_floor_div(left, right)
+            result = self._float_floor_div(left, right, node.type) if is_float(node.type) else self._integer_floor_div(left, right)
         elif node.fn == 'mod#':
             self.guard_nonzero(right, node.operand_type, ERROR_DIVISION_BY_ZERO)
             result = self._float_mod(left, right) if is_float(node.type) else self._integer_mod(left, right)
@@ -564,6 +564,7 @@ class LLVMCodeGen:
             result = self._bitwise(node.fn, left, right)
         else:
             raise CodegenError(f'unsupported augmented assignment primitive {node.fn}', node)
+        self._guard_array_writeable(node.value)
         self.builder.store(self.cast(result, node.type, element), address, align=1)
 
     def _object_subscript(self, node):
@@ -689,6 +690,10 @@ class LLVMCodeGen:
 
     def _common(self, left, right):
         if is_boxed(left) or is_boxed(right) or is_tuple(left) or is_tuple(right): return object_t
+        if (left == int64_t and is_float(right)) or (right == int64_t and is_float(left)):
+            return object_t  # converting a large integer to double can change the comparison
+        if (left == int32_t and is_float(right)) or (right == int32_t and is_float(left)):
+            return double64_t
         if is_string(left) and is_string(right): return str_t
         from .types import promote_numeric
         result = promote_numeric(left, right)
@@ -733,7 +738,7 @@ class LLVMCodeGen:
         if node.fn == 'floordiv#':
             self.guard_nonzero(right, node.operand_type, ERROR_DIVISION_BY_ZERO)
             if is_float(node.type):
-                division = self.builder.fdiv(left, right); floor = self._llvm_floor(node.type); return self.builder.call(floor, [division])
+                return self._float_floor_div(left, right, node.type)
             return self._integer_floor_div(left, right)
         if node.fn == 'mod#':
             self.guard_nonzero(right, node.operand_type, ERROR_DIVISION_BY_ZERO)
@@ -794,12 +799,38 @@ class LLVMCodeGen:
         remainder_result.add_incoming(ir.Constant(left.type, 0), overflow_block)
         return quotient_result, remainder_result
 
-    def _float_mod(self, left, right):
+    def _float_remainder(self, left, right):
         remainder = self.builder.frem(left, right)
-        has_remainder = self.builder.fcmp_ordered('!=', remainder, ir.Constant(left.type, 0.0))
-        different_sign = self.builder.fcmp_ordered('<', self.builder.fmul(remainder, right), ir.Constant(left.type, 0.0))
-        correction = self.builder.and_(has_remainder, different_sign)
-        return self.builder.fadd(remainder, self.builder.select(correction, right, ir.Constant(right.type, 0.0)))
+        zero = ir.Constant(left.type, 0.0)
+        different = self.builder.xor(self.builder.fcmp_ordered('<', remainder, zero),
+                                     self.builder.fcmp_ordered('<', right, zero))
+        return remainder, self.builder.and_(self.builder.fcmp_ordered('!=', remainder, zero), different)
+
+    def _signed_zero(self, value):
+        name = 'llvm.copysign.f32' if value.type == ir_f32 else 'llvm.copysign.f64'
+        signature = ir.FunctionType(value.type, [value.type, value.type])
+        fn = self.module.globals.get(name) or ir.Function(self.module, signature, name)
+        return self.builder.call(fn, [ir.Constant(value.type, 0.0), value])
+
+    def _float_mod(self, left, right):
+        remainder, correction = self._float_remainder(left, right)
+        result = self.builder.select(correction, self.builder.fadd(remainder, right), remainder)
+        exact = self.builder.fcmp_ordered('==', remainder, ir.Constant(left.type, 0.0))
+        return self.builder.select(exact, self._signed_zero(right), result)
+
+    def _float_floor_div(self, left, right, ty):
+        # Recover the near-integral quotient from the remainder, then round
+        # away the final division's rounding error (e.g. 1.0 // 0.1).
+        b = self.builder
+        remainder, correction = self._float_remainder(left, right)
+        quotient = b.fdiv(b.fsub(left, remainder), right)
+        one = ir.Constant(left.type, 1.0)
+        quotient = b.select(correction, b.fsub(quotient, one), quotient)
+        floor = b.call(self._llvm_floor(ty), [quotient])
+        up = b.fcmp_ordered('>', b.fsub(quotient, floor), ir.Constant(left.type, 0.5))
+        rounded = b.select(up, b.fadd(floor, one), floor)
+        zero = b.fcmp_ordered('==', quotient, ir.Constant(left.type, 0.0))
+        return b.select(zero, self._signed_zero(b.fdiv(left, right)), rounded)
 
     def _pow(self, node, left, right):
         return self._pow_values(node, left, right)
@@ -808,7 +839,19 @@ class LLVMCodeGen:
         if is_float(node.type):
             ty = to_lltype(node.type); name = 'llvm.pow.f32' if node.type == float32_t else 'llvm.pow.f64'
             fn = self.module.globals.get(name) or ir.Function(self.module, ir.FunctionType(ty, [ty, ty]), name)
-            return self.builder.call(fn, [self.cast(left, node.operand_type, node.type), self.cast(right, node.operand_type, node.type)])
+            base = self.cast(left, node.operand_type, node.type)
+            power = self.cast(right, node.operand_type, node.type)
+            zero = ir.Constant(ty, 0.0)
+            invalid = self.builder.and_(self.builder.fcmp_ordered('==', base, zero),
+                                        self.builder.fcmp_ordered('<', power, zero))
+            self.guard(self.builder.not_(invalid), ERROR_DIVISION_BY_ZERO)
+            result = self.builder.call(fn, [base, power])
+            def infinite(x):
+                return self.builder.or_(self.builder.fcmp_ordered('==', x, ir.Constant(ty, float('inf'))),
+                                        self.builder.fcmp_ordered('==', x, ir.Constant(ty, -float('inf'))))
+            self.guard(self.builder.or_(self.builder.not_(infinite(result)),
+                                        self.builder.or_(infinite(base), infinite(power))), ERROR_MATH_RANGE)
+            return result
         exponent_node = node.rhs if isinstance(node, core.AugStoreIndex) else node.args[1]
         exponent = core.integer_constant_value(exponent_node)
         if exponent is None: raise CodegenError('integer power requires a constant exponent', node)
@@ -995,6 +1038,12 @@ class LLVMCodeGen:
             return self._object_call(node.object_runtime, to_lltype(node.type),
                                    [self._boxed_value(arg) for arg in node.args])
         args = [self.visit(arg) for arg in node.args]
+        if node.fn.id in ('min', 'max'):
+            best = args[0]
+            op = 'lt#' if node.fn.id == 'min' else 'gt#'
+            for candidate in args[1:]:
+                best = self.builder.select(self._compare(op, candidate, best, node.type), candidate, best)
+            return best
         if node.fn.id == 'len':
             value = args[0]
             if is_tuple(node.args[0].type): return ir.Constant(ir_i64, len(node.args[0].type.elements))
@@ -1074,6 +1123,7 @@ class LLVMCodeGen:
                 record_callback(registered_identifier)
                 python_values = [to_python(value) if ty == str_t else value for value, ty in zip(values, signature.args)]
                 result = fn(*python_values)
+                validate_arrays()
                 if signature.return_type == str_t:
                     if not isinstance(result, str): raise TypeError('@reg callback must return str')
                     return ctypes.cast(make_string(result), ctypes.c_void_p).value
@@ -1085,7 +1135,10 @@ class LLVMCodeGen:
                 error[0] = 11
                 return error_result()
         callback = ctypes.CFUNCTYPE(c_return, *c_args, ctypes.POINTER(ctypes.c_int32))(bridge)
-        address = keep_callback(registered_identifier, callback)
+        # The module can outlive a registration (or an in-flight context close).
+        retained = keep_callback(registered_identifier, callback)
+        self._literal_object(retained)
+        address = ctypes.cast(retained, ctypes.c_void_p).value
         pointer_ty = ir.PointerType(ir.FunctionType(ll_return, ll_args + [ir.PointerType(ir_i32)]))
         pointer = self.builder.inttoptr(ir.Constant(ir_i64, address), pointer_ty)
         args = [self.cast(value, arg.type, expected)

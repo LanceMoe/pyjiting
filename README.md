@@ -25,10 +25,10 @@ Pyjiting compiles a function to native code when it is first called. A function 
       │  ast.parse + ASTVisitor (pyjiting/parser.py)
       ▼
  Core AST (pyjiting/ast.py)
-      │  Hindley-Milner style type inference (pyjiting/infer.py)
+      │  Runtime argument types (pyjiting/main.py)
       ▼
- Type constraints (pyjiting/types.py, pyjiting/utils.py)
-      │  unified with the runtime argument types on each call
+ Monomorphic type inference (pyjiting/infer.py)
+      │
       ▼
  Specialized AST ──► LLVM IR codegen (pyjiting/codegen.py)
                           │
@@ -40,8 +40,8 @@ Pyjiting compiles a function to native code when it is first called. A function 
 ```
 
 1. **Parsing** — the function source is parsed into a small Core AST (`pyjiting/parser.py`).
-2. **Type inference** — a Hindley-Milner style inferencer collects type constraints (`pyjiting/infer.py`).
-3. **Specialization** — when the function is called, the actual argument types (`int`, `float`, `numpy.ndarray`, …) are unified with the inferred constraints to obtain a concrete monomorphic signature (`pyjiting/main.py`).
+2. **Type inference** Infer each specialization from the concrete argument types and annotations.
+3. **Specialization** Cache one compiled version per function and argument signature.
 4. **Codegen** — LLVM IR is generated for that signature and compiled to native code with the LLVM optimizer and MCJIT engine.
 5. **Caching** — each specialized signature is compiled only once and cached by its mangled name; subsequent calls with the same types dispatch directly to the native code.
 
@@ -99,7 +99,7 @@ Each specialization is keyed by its decorated compilation-unit identity and argu
 
 F-strings run inside LLVM functions and use Python's formatting protocol for conversions and nested format specifications. Common builtins such as `round`, `pow`, `bin`, `oct`, `hex`, `ascii`, `callable`, `getattr`, `hasattr`, `map`, `filter` and `print` use the Python object runtime. `min` and `max` accept `key` and `default`, `sorted` accepts `key` and `reverse`, and `zip` accepts `strict`.
 
-Functions containing generator expressions, `yield` or `yield from`, `try`/`except`/`finally`, `with`, `match`, async syntax, nested definitions, lambdas, or direct uses of frame-dependent builtins such as `locals()` use CPython for the entire function. They work with the normal JIT entry points and can be called by LLVM functions. `runtime_stats(compiled)['backend']` reports `'llvm'` or `'cpython'`, and `python_features` lists the constructs that selected CPython.
+Functions containing generator expressions, `yield` or `yield from`, `try`/`except`/`finally`, `with`, `match`, async syntax, nested definitions, lambdas, or direct uses of frame-dependent builtins such as `locals()` use CPython for the entire function. They work with the normal JIT entry points and can be called by LLVM functions. `runtime_stats(compiled)['backend']` reports `'llvm'` or `'cpython'`, and `python_features` lists the constructs that selected CPython. The `fallback_calls` counter tracks completed fallback calls. A function using both backends reports `mixed`. Python callbacks must preserve the layout and write permissions of native array arguments. Changing them aborts the call.
 
 For LLVM functions, use `compiled.specialize(*args, **kwargs)` to compile without executing, `runtime_stats(compiled)` and `inspect_specializations(compiled)` for metrics, and `get_llvm_ir(compiled, *args, **kwargs)` for diagnostics. Statistics include compile waits, per-signature compile counts, failure details, string runtime calls, and registered callback calls. `JITContext` provides an isolated engine, module and specialization budgets, explicit close semantics, and cleanup of callbacks registered through that context.
 
@@ -285,7 +285,7 @@ pyjiting/
 ├── main.py       # @jit / @reg decorators, specialization & call caching
 ├── parser.py     # Python AST -> Core AST
 ├── ast.py        # Core AST node definitions
-├── infer.py      # Hindley-Milner style type inference
+├── infer.py      # Monomorphic type inference
 ├── codegen.py    # Core AST -> LLVM IR
 ├── ll_types.py   # ctypes wrappers, name mangling, argument conversion
 ├── types.py      # type system (BaseType, VarType, FuncType, ArrayType, ...)

@@ -109,11 +109,27 @@ class TypeInferencer:
                 if self._always_returns(statement): return True
             elif isinstance(statement, core.Return):
                 return True
-            elif (isinstance(statement, core.While) and isinstance(statement.test, core.LitBool)
-                  and statement.test.n and self._always_returns(statement.body)):
-                return True
+            elif isinstance(statement, core.While):
+                if (isinstance(statement.test, core.LitBool) and statement.test.n
+                        and self._always_returns(statement.body)
+                        and not self._can_break(statement.body)):
+                    return True
+            elif isinstance(statement, (core.Break, core.Continue)):
+                return False
             elif isinstance(statement, core.If):
                 if statement.orelse and self._always_returns(statement.body) and self._always_returns(statement.orelse):
+                    return True
+        return False
+
+    def _can_break(self, statements):
+        for statement in statements:
+            if isinstance(statement, core.Break):
+                return True
+            if isinstance(statement, (core.Loop, core.ForEach, core.While)):
+                if self._can_break(statement.orelse):
+                    return True
+            elif isinstance(statement, core.If):
+                if self._can_break(statement.body) or self._can_break(statement.orelse):
                     return True
         return False
 
@@ -350,7 +366,10 @@ class TypeInferencer:
                 node.operand_type = str_t; node.type = str_t; return str_t
             if node.fn == 'div#': return self._numeric(node, True)
             if node.fn == 'pow#':
-                left, right = self.visit(node.args[0]), self.visit(node.args[1])
+                if right in (float32_t, double64_t):
+                    # A negative base and non-integral exponent may yield complex.
+                    node.operand_type = node.type = object_t
+                    return node.type
                 exponent = core.integer_constant_value(node.args[1])
                 if is_integer(left) and is_integer(right) and exponent is None:
                     raise InferError('integer power requires a constant exponent', node)
@@ -377,6 +396,9 @@ class TypeInferencer:
             return node.type
         if node.fn in ('and#', 'or#'):
             left, right = self.visit(node.args[0]), self.visit(node.args[1])
+            if left == right == bool_t:
+                node.operand_type = node.type = bool_t
+                return bool_t
             if is_boxed(left) or is_boxed(right) or _tuple_like(left) or _tuple_like(right):
                 self._boxed_types([left, right], node)
                 node.operand_type = node.type = self._join(left, right) or object_t
@@ -502,9 +524,9 @@ class TypeInferencer:
                 break
             for name in promotions:
                 entry[name] = object_t
-        for name in before:
-            if entry[name] == object_t:
-                self.env[name] = object_t
+        # The loop may have zero iterations. Its else suite must not see
+        # locals that only exist on a back edge.
+        self.env = entry.copy()
         for stmt in node.orelse:
             self._visit_statement(stmt)
         self.env = {name: self.env[name] for name in before}
@@ -529,6 +551,10 @@ class TypeInferencer:
     def visit_CallFunc(self, node):
         arg_types = [self.visit(arg) for arg in node.args]
         name = node.fn.id
+        if (name in ('min', 'max') and len(arg_types) >= 2 and is_numeric(arg_types[0])
+                and all(t == arg_types[0] for t in arg_types)):
+            node.type = arg_types[0]
+            return node.type
         if name in STRING_INTRINSICS and is_boxed(arg_types[0]):
             self._boxed_types(arg_types, node)
             node.object_runtime = f'method:{name[4:]}'
@@ -554,7 +580,8 @@ class TypeInferencer:
         if node.fn.id == 'len':
             node.type = int64_t; return int64_t
         if node.fn.id == 'abs':
-            node.type = arg_types[0]; return node.type
+            node.type = int64_t if arg_types[0] == bool_t else arg_types[0]
+            return node.type
         if node.fn.id == 'ord':
             node.type = int64_t; return int64_t
         if node.fn.id == 'chr':

@@ -25,7 +25,9 @@ def begin_call():
     stack = getattr(_state, 'arenas', None)
     if stack is None:
         stack = _state.arenas = []
+        _state.array_guards = []
     stack.append([])
+    _state.array_guards.append([])
     pending = getattr(_state, 'pending_exceptions', None)
     if pending is None:
         pending = _state.pending_exceptions = []
@@ -33,8 +35,25 @@ def begin_call():
 
 
 def end_call():
+    _state.array_guards.pop()
     _state.pending_exceptions.pop()
     _state.arenas.pop()
+
+
+def watch_array(value):
+    _state.array_guards[-1].append((value, value.ctypes.data, value.dtype, value.shape,
+                                    value.strides, value.flags.writeable))
+
+
+def validate_arrays():
+    # Native code has already loaded the descriptor. Never resume with a
+    # pointer, layout or write permission invalidated by user Python code.
+    for value, address, dtype, shape, strides, writable in _state.array_guards[-1]:
+        if writable and not value.flags.writeable:
+            raise ValueError('assignment destination is read-only')
+        if (value.shape != shape or value.strides != strides or value.dtype != dtype
+                or value.ctypes.data != address):
+            raise ValueError('array layout changed during a JIT callback')
 
 
 def set_pending_exception(exception):

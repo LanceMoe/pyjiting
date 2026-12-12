@@ -2,6 +2,15 @@
 
 All notable changes to Pyjiting are documented in this file.
 
+## 0.4.0
+
+- Check ndarray metadata after Python calls, preserve assignment evaluation order,
+  and keep registered callbacks alive for the lifetime of compiled modules.
+- Detect cross-thread compilation cycles and reject links to another context's callbacks.
+- Correct floating divmod, power exceptions, mixed numeric comparisons, boolean results,
+  and definite assignment in loops. Specialize homogeneous numeric `min` and `max`.
+- Count Python fallback calls, respect closed contexts, and resolve late source globals.
+
 ## 0.3.0 - 2026-08-16
 
 ### Usability

@@ -55,6 +55,7 @@ class RuntimeState:
         self.function_cache = {}
         self.function_signatures = {}
         self.compilation_states = {}
+        self.waiting_for = {}
         self.specialization_generations = {}
         self.retained_modules = []
         self.runtime_counters = {
@@ -215,12 +216,24 @@ def compile_specialization(tree, arg_types):
     key = specialization_key(tree, arg_types)
     owner = threading.get_ident()
     with state.cache_lock:
+        state.ensure_open()
         while key in state.compilation_states:
             compilation = state.compilation_states[key]
-            if compilation['owner'] == owner:
-                raise InferError('mutual recursion is not supported by the current MCJIT backend', tree)
+            # Follow pending dependencies only. A notified thread may not yet
+            # have reacquired the lock to remove its wait edge.
+            dependency = compilation
+            while dependency is not None:
+                other = dependency['owner']
+                if other == owner:
+                    raise InferError('mutual recursion is not supported by the current MCJIT backend', tree)
+                dependency = state.compilation_states.get(state.waiting_for.get(other))
             state.runtime_counters['compile_waits'] += 1
-            compilation['condition'].wait()
+            state.waiting_for[owner] = key
+            try:
+                compilation['condition'].wait()
+            finally:
+                del state.waiting_for[owner]
+            state.ensure_open()
             if key in state.function_cache:
                 state.runtime_counters['compile_hits'] += 1
                 return state.function_cache[key]
@@ -276,7 +289,9 @@ def compile_specialization(tree, arg_types):
             registered = get_registered(identifier if identifier is not None else name)
             if registered is None:
                 return None, None
-            return registered[1], identifier
+            if getattr(registered[0], '__pyjiting_context__', state) is not state:
+                raise InferError('callbacks from different runtime contexts cannot be linked', tree)
+            return registered[1], registration_id(registered[0])
 
         function_type = typeinfer(specialized, arg_types, jit_resolver=resolve_jit,
                                   reg_resolver=resolve_reg)
@@ -365,6 +380,7 @@ def _wrapper_for_tree(tree, fn, fallback=False, max_specializations=DEFAULT_MAX_
     signature = inspect.signature(fn)
     python_features = tree.python_features
     tree.python_calls = 0
+    tree.fallback_calls = 0
 
     def warn_fallback(error):
         nonlocal warned
@@ -400,8 +416,13 @@ def _wrapper_for_tree(tree, fn, fallback=False, max_specializations=DEFAULT_MAX_
                 tree.python_calls += 1
             return result
         normalized = normalize_args(args, kwargs)
-        arg_types = _argument_types(tree, normalized)
         try:
+            try:
+                arg_types = _argument_types(tree, normalized)
+            except TypeError as error:
+                if not fallback:
+                    raise
+                raise InferError(str(error)) from error
             compiled = compile_specialization(tree, arg_types)
         except CompileError as error:
             if isinstance(error, SpecializationLimitError):
@@ -409,7 +430,10 @@ def _wrapper_for_tree(tree, fn, fallback=False, max_specializations=DEFAULT_MAX_
             if not fallback:
                 raise
             warn_fallback(error)
-            return fn(*args, **kwargs)
+            result = fn(*args, **kwargs)
+            with state.cache_lock:
+                tree.fallback_calls += 1
+            return result
         result = compiled(*normalized)
         key = specialization_key(tree, arg_types)
         with state.cache_lock:
@@ -458,16 +482,27 @@ def _jit_with_state(state, fn: Any = None, *, fallback: bool = False,
     except CompileError as error:
         if not fallback:
             raise
+        from .ast import Fun
         fallback_error = error
+        tree = Fun(fn.__name__, [], [])
+        tree.runtime_state = state
+        tree.python_features = ('frontend fallback',)
+        tree.python_calls = tree.fallback_calls = 0
+        ensure_compilation_unit(tree)
         warned = False
 
         @functools.wraps(fn)
         def fallback_wrapper(*args, **kwargs):
             nonlocal warned
+            state.ensure_open()
             warned = emit_fallback_warning(
                 fallback_warning, warned, fn.__qualname__, fallback_error, stacklevel=2)
-            return fn(*args, **kwargs)
+            result = fn(*args, **kwargs)
+            with state.cache_lock:
+                tree.fallback_calls += 1
+            return result
 
+        setattr(fallback_wrapper, '__pyjiting_tree__', tree)
         return fallback_wrapper
     identity = '\0'.join((fn.__module__, fn.__qualname__, fn.__code__.co_filename,
                           str(fn.__code__.co_firstlineno))).encode()
@@ -550,12 +585,16 @@ def runtime_stats(function=None):
             keys = [key for key in state.function_cache if key[0] == unit_id]
         units = {key[0] for key in keys}
         if tree is not None:
+            backend = 'cpython' if tree.python_features else 'llvm'
+            if tree.fallback_calls:
+                backend = 'mixed' if keys else 'cpython'
             return {
                 'specializations': len(keys),
                 'compilation_units': len(units),
                 'compile_time_ns': sum(state.specialization_metrics[key]['compile_time_ns'] for key in keys),
-                'calls': tree.python_calls + sum(state.specialization_metrics[key]['calls'] for key in keys),
-                'backend': 'cpython' if tree.python_features else 'llvm',
+                'calls': tree.python_calls + tree.fallback_calls + sum(state.specialization_metrics[key]['calls'] for key in keys),
+                'fallback_calls': tree.fallback_calls,
+                'backend': backend,
                 'python_features': tree.python_features,
                 'signatures': tuple(MappingProxyType(dict(state.specialization_metrics[key])) for key in keys),
                 'failures': tuple(
@@ -647,10 +686,13 @@ class JITContext:
             max_specializations=max_specializations)
 
     def reg(self, fn):
-        self._state.ensure_open()
-        registered = register(fn)
-        self._state.registered_functions.append(registered)
-        return registered
+        with self._state.cache_lock:
+            self._state.ensure_open()
+            if any(fn is existing for existing in self._state.registered_functions):
+                return fn
+            registered = register(fn, context=self._state)
+            self._state.registered_functions.append(registered)
+            return registered
 
     def stats(self):
         with self._state.cache_lock:

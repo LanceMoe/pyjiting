@@ -8,7 +8,8 @@ from typing import Any
 
 from .errors import InferError
 from .intrinsics import OBJECT_BUILTINS, OBJECT_CLASS_METHODS, OBJECT_CONSTRUCTORS
-from .string_runtime import ErrorPointer, StringPointer, _callback_failed, keep_alive, make_string, to_python
+from .string_runtime import (ErrorPointer, StringPointer, _callback_failed, keep_alive,
+                             make_string, to_python, validate_arrays)
 
 
 class PythonObject(ctypes.Structure):
@@ -235,6 +236,7 @@ def callback_address(name, output_type, arg_types, keywords=()):
                 values = [from_pointer(value) if arg_type == ObjectPointer else value
                           for arg_type, value in zip(arg_types, args[:-1])]
                 result: Any = operation(*values)
+                validate_arrays()
                 if name == 'iter_next':
                     return result
                 if output_type == ObjectPointer:

@@ -26,10 +26,10 @@ Pyjiting は、関数が最初に呼び出されたタイミングでネイテ�
       │  ast.parse + ASTVisitor (pyjiting/parser.py)
       ▼
  Core AST (pyjiting/ast.py)
-      │  Hindley-Milner 風の型推論 (pyjiting/infer.py)
+      │  実行時の引数型 (pyjiting/main.py)
       ▼
- 型制約 (pyjiting/types.py, pyjiting/utils.py)
-      │  呼び出しごとに実引数の型とユニファイ
+ 単相型推論 (pyjiting/infer.py)
+      │
       ▼
  特化された AST ──► LLVM IR コード生成 (pyjiting/codegen.py)
                           │
@@ -42,8 +42,8 @@ Pyjiting は、関数が最初に呼び出されたタイミングでネイテ�
 ```
 
 1. **パース** —— 関数ソースを解析し、独自のコンパクトな Core AST へ変換します（`pyjiting/parser.py`）。
-2. **型推論** —— Hindley-Milner 風の推論器が型制約を収集・解決します（`pyjiting/infer.py`）。
-3. **特化（Specialization）** —— 関数呼び出し時に実引数の型（`int`、`float`、`numpy.ndarray` など）と推論結果をユニファイし、具体的なモノモーフィック（単一型）シグネチャを導出します（`pyjiting/main.py`）。
+2. **型推論** 実引数の型と注釈から特化ごとに型を推論します。
+3. **特化（Specialization）** 関数と引数のシグネチャごとにコンパイル結果をキャッシュします。
 4. **コード生成** —— そのシグネチャに対応する LLVM IR を生成し、LLVM 最適化パスおよび MCJIT エンジンを通じてネイティブコードへコンパイルします。
 5. **キャッシュ** —— 特化された各シグネチャはマングル名で識別され、初回のみコンパイルされてキャッシュされます。以降、同一型での呼び出しはネイティブコードへ直接ディスパッチされます。
 
@@ -99,7 +99,7 @@ Pyjiting は、任意精度の Python 整数ではなく、固定幅の Int32/In
 
 LLVM 関数内で f 文字列を利用でき、変換とネストした書式指定は Python の書式化プロトコルを使います。`round`、`pow`、`bin`、`oct`、`hex`、`ascii`、`callable`、`getattr`、`hasattr`、`map`、`filter`、`print` などは Python ランタイムを使います。`min` と `max` は `key` と `default`、`sorted` は `key` と `reverse`、`zip` は `strict` に対応します。
 
-ジェネレータ式、`yield`、`yield from`、`try`／`except`／`finally`、`with`、`match`、非同期構文、ネストした定義、ラムダ、または `locals()` など呼び出しフレームに依存する組み込み関数を直接使う場合は、関数全体を CPython で実行します。通常の JIT 入口から使え、LLVM 関数からも呼び出せます。`runtime_stats(compiled)['backend']` は `'llvm'` または `'cpython'` を返し、`python_features` で CPython の選択理由を確認できます。
+ジェネレータ式、`yield`、`yield from`、`try`／`except`／`finally`、`with`、`match`、非同期構文、ネストした定義、ラムダ、または `locals()` など呼び出しフレームに依存する組み込み関数を直接使う場合は、関数全体を CPython で実行します。通常の JIT 入口から使え、LLVM 関数からも呼び出せます。`runtime_stats(compiled)['backend']` は `'llvm'` または `'cpython'` を返し、`python_features` で CPython の選択理由を確認できます。 `fallback_calls` はフォールバックの成功回数を表します。両方のバックエンドを使う場合は `mixed` と表示します。Python コールバックがネイティブ配列引数のレイアウトや書き込み権限を変更すると、呼び出しは中断されます。
 
 LLVM 関数では `compiled.specialize(*args, **kwargs)` で実行せずにコンパイルでき、`runtime_stats(compiled)` と `inspect_specializations(compiled)` で統計を、`get_llvm_ir(compiled, *args, **kwargs)` で IR を確認できます。統計にはコンパイル待機、シグネチャごとのコンパイル回数、失敗情報、文字列ランタイムと登録コールバックの呼び出しが含まれます。`JITContext` は独立したエンジン、モジュールと特化の上限、明示的なクローズ、および登録コールバックの解放を提供します。
 
@@ -291,7 +291,7 @@ pyjiting/
 ├── main.py       # @jit / @reg デコレータ、特化管理およびキャッシュ機構
 ├── parser.py     # Python AST -> Core AST への変換
 ├── ast.py        # Core AST ノード定義
-├── infer.py      # Hindley-Milner 風の型推論器
+├── infer.py      # 単相型推論
 ├── codegen.py    # Core AST -> LLVM IR コード生成
 ├── ll_types.py   # ctypes ラッパー、名前マングリング、引数マーシャリング
 ├── types.py      # 型システム定義 (BaseType, VarType, FuncType, ArrayType など)

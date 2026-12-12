@@ -9,7 +9,7 @@ from llvmlite import ir
 from .object_runtime import ObjectPointer, from_pointer, retain
 from .string_runtime import (StringDescriptor, StringPointer, begin_call, end_call,
                              keep_alive, make_string, take_pending_exception,
-                             to_python)
+                             to_python, watch_array)
 from .types import TupleType, bool_t
 
 
@@ -104,6 +104,7 @@ def wrap_arg(arg, value):
         return ctypes.cast(retain(value), ObjectPointer)
     if isinstance(value, np.ndarray):
         data, ndim, shape, strides, itemsize, flags = wrap_ndarray(value)
+        watch_array(value)
         owner = ctypes.cast(retain(value), ObjectPointer)
         return arg._type_(data, ndim, shape, strides, itemsize, flags, owner)
     if isinstance(value, str): return make_string(value)

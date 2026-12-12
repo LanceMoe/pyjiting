@@ -23,7 +23,11 @@ def annotation_type(annotation):
     return mapping.get(annotation)
 
 
-def register(fn):
+def register(fn, *, context=None):
+    if registration_id(fn) is not None:
+        if getattr(fn, '__pyjiting_context__', None) is not context:
+            raise ValueError('callback already belongs to another context')
+        return fn
     hints, signature = typing.get_type_hints(fn), inspect.signature(fn)
     args = []
     for parameter in signature.parameters.values():
@@ -33,11 +37,13 @@ def register(fn):
         args.append(ty)
     return_ty = annotation_type(hints.get('return'))
     if return_ty is None: raise TypeError(f'@reg function {fn.__name__} needs a supported return annotation')
-    registration_id = next(_registration_ids)
+    identifier = next(_registration_ids)
     registered = (fn, FuncType(args=args, return_type=return_ty))
-    _registered[registration_id] = registered
-    _registered_names.setdefault(fn.__name__, []).append(registration_id)
-    fn.__pyjiting_registered_id__ = registration_id
+    _registered[identifier] = registered
+    _registered_names.setdefault(fn.__name__, []).append(identifier)
+    fn.__pyjiting_registered_id__ = identifier
+    if context is not None:
+        fn.__pyjiting_context__ = context
     return fn
 
 
@@ -58,6 +64,8 @@ def unregister(fn):
     _callback_invocations.pop(identifier, None)
     try:
         del fn.__pyjiting_registered_id__
+        if hasattr(fn, '__pyjiting_context__'):
+            del fn.__pyjiting_context__
     except AttributeError:
         pass
     return True
@@ -84,8 +92,7 @@ def registration_id(fn):
 
 
 def keep_callback(identifier, callback):
-    retained = _callbacks.setdefault(identifier, callback)
-    return ctypes.cast(retained, ctypes.c_void_p).value
+    return _callbacks.setdefault(identifier, callback)
 
 
 def callback_count():

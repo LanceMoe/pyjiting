@@ -26,10 +26,10 @@ Pyjiting 在函数首次被调用时将其 JIT 编译为原生机器码。被 `@
       │  ast.parse + ASTVisitor (pyjiting/parser.py)
       ▼
  Core AST (pyjiting/ast.py)
-      │  Hindley-Milner 风格的类型推导 (pyjiting/infer.py)
+      │  运行时参数类型 (pyjiting/main.py)
       ▼
- 类型约束 (pyjiting/types.py, pyjiting/utils.py)
-      │  每次调用时与运行时参数类型进行合一（Unification）
+ 单态类型推断 (pyjiting/infer.py)
+      │
       ▼
  特化后的 AST ──► LLVM IR 代码生成 (pyjiting/codegen.py)
                           │
@@ -42,8 +42,8 @@ Pyjiting 在函数首次被调用时将其 JIT 编译为原生机器码。被 `@
 ```
 
 1. **解析（Parsing）** —— 函数源码被解析并精简为自定义的 Core AST（`pyjiting/parser.py`）。
-2. **类型推导（Type Inference）** —— 基于 Hindley-Milner 算法的类型推导器收集并求解类型约束（`pyjiting/infer.py`）。
-3. **特化（Specialization）** —— 函数调用时，将实参类型（`int`、`float`、`numpy.ndarray` 等）与推导得到的约束合一，求得具体的单态（Monomorphic）签名（`pyjiting/main.py`）。
+2. **类型推导（Type Inference）** 根据实参类型和注解推断每个特化版本。
+3. **特化（Specialization）** 按函数及参数签名缓存编译结果。
 4. **代码生成（Codegen）** —— 针对该签名生成 LLVM IR，并通过 LLVM 优化器与 MCJIT 引擎编译为机器码。
 5. **缓存（Caching）** —— 每种特化签名仅编译一次，并基于修饰名（Mangled Name）进行缓存；后续相同类型的调用会直接派发至已编译的原生代码执行。
 
@@ -99,7 +99,7 @@ Pyjiting 采用定宽的 Int32/Int64，而非 Python 原生的任意精度大整
 
 f-string 可以在 LLVM 函数里使用，转换和嵌套格式说明遵循 Python 的格式化协议。`round`、`pow`、`bin`、`oct`、`hex`、`ascii`、`callable`、`getattr`、`hasattr`、`map`、`filter`、`print` 等走 Python 对象运行时。`min` 和 `max` 支持 `key` 与 `default`，`sorted` 支持 `key` 与 `reverse`，`zip` 支持 `strict`。
 
-包含生成器表达式、`yield`、`yield from`、`try`/`except`/`finally`、`with`、`match`、异步语法、嵌套定义、lambda 或直接使用 `locals()` 等依赖调用帧的内建函数时，整个函数由 CPython 执行。这些函数可以通过普通 JIT 入口使用，也可以由 LLVM 函数调用。`runtime_stats(compiled)['backend']` 会显示 `'llvm'` 或 `'cpython'`，`python_features` 会列出选择 CPython 的语法特征。
+包含生成器表达式、`yield`、`yield from`、`try`/`except`/`finally`、`with`、`match`、异步语法、嵌套定义、lambda 或直接使用 `locals()` 等依赖调用帧的内建函数时，整个函数由 CPython 执行。这些函数可以通过普通 JIT 入口使用，也可以由 LLVM 函数调用。`runtime_stats(compiled)['backend']` 会显示 `'llvm'` 或 `'cpython'`，`python_features` 会列出选择 CPython 的语法特征。 `fallback_calls` 统计成功回退执行的次数。两种后端都使用时显示 `mixed`。Python 回调必须保持原生数组参数的布局与写权限，修改这些属性会中止调用。
 
 LLVM 函数可用 `compiled.specialize(*args, **kwargs)` 只编译而不执行，通过 `runtime_stats(compiled)` 和 `inspect_specializations(compiled)` 查看指标，并用 `get_llvm_ir(compiled, *args, **kwargs)` 查看 IR。统计包含编译等待、每个签名的编译次数、失败详情、字符串运行时调用和注册回调调用。`JITContext` 提供独立引擎、模块和特化预算、显式关闭语义，以及对其注册回调的清理。
 
@@ -291,7 +291,7 @@ pyjiting/
 ├── main.py       # @jit / @reg 装饰器、特化派发与调用缓存
 ├── parser.py     # Python AST -> Core AST 转换
 ├── ast.py        # Core AST 节点定义
-├── infer.py      # Hindley-Milner 风格的类型推导实现
+├── infer.py      # 单态类型推断
 ├── codegen.py    # Core AST -> LLVM IR 代码生成
 ├── ll_types.py   # ctypes 封装、符号修饰（Name Mangling）、参数封送
 ├── types.py      # 类型系统（BaseType、VarType、FuncType、ArrayType 等）
