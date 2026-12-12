@@ -71,3 +71,17 @@ def test_local_import_and_immediate_lambda_evaluate_argument_once():
     values = iter([2.5, 7.0])
     assert f(values.__next__) == 4.5 and next(values) == 7.0
     assert runtime_stats(f)['backend'] == 'llvm'
+
+
+def test_boxed_record_batch_preserves_filters_short_circuit_and_errors():
+    from pyjiting import explain
+
+    first = jit_from_source("def f(rows): return any(r['flag'] for r in rows)")
+    rows = iter([{'flag': True}, {}])
+    assert first(rows) is True
+    assert next(rows) == {}
+    assert 'reduce_records' in explain(first)['python_operations']
+    total = jit_from_source("def f(rows): return sum(r['v'] for r in rows if r['use'])")
+    assert total([{'use': False}, {'use': True, 'v': 2**80}]) == 2**80
+    with pytest.raises(KeyError, match='v'):
+        total([{'use': True}])

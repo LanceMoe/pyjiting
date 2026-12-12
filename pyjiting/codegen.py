@@ -82,6 +82,7 @@ def determined(ty): return ty is not None
 class LLVMCodeGen:
     def __init__(self, module, return_type, args):
         self.module, self.return_type, self.args = module, return_type, args
+        self.python_operations = set()
         self.function = self.builder = None
         self.locals, self.arrays, self.shapes = {}, {}, {}
         self.local_types = {}
@@ -276,6 +277,9 @@ class LLVMCodeGen:
         if not isinstance(node, py_ast.AST):
             return
         yield node
+        if hasattr(node, 'batch_input'):
+            yield from self.walk_nodes(node.batch_input)
+            return
         for _, value in py_ast.iter_fields(node):
             if isinstance(value, (py_ast.AST, list)):
                 yield from self.walk_nodes(value)
@@ -290,10 +294,10 @@ class LLVMCodeGen:
         return self.builder.inttoptr(ir.Constant(ir_i64, literal_address(value)), string_type())
 
     def _boxed_string(self, value):
-        return self._box(self._literal_string(value), str_t)
+        return self._literal_object(value)
 
     def visit_LitNone(self, node):
-        return self._object_call('none', object_pointer, [])
+        return self._literal_object(None)
 
     def _literal_object(self, value):
         roots = getattr(self.module, 'python_roots', None)
@@ -389,6 +393,9 @@ class LLVMCodeGen:
         return self.visit(node.result)
 
     def visit_Comprehension(self, node):
+        if hasattr(node, 'batch_input'):
+            return self._object_call('reduce_records', object_pointer,
+                                     [self._literal_object(node.batch), self._boxed_value(node.batch_input)])
         loop = node.body[1]
         if isinstance(node.body[0].value, core.LitList):
             result = self._numeric_comprehension(loop)
@@ -1201,6 +1208,7 @@ class LLVMCodeGen:
             result = self.builder.call(callee, args + [self.error_ptr])
             self.propagate_error()
             return result
+        self.python_operations.add(f'callback:{node.fn.id}')
         registered_identifier = getattr(node, 'registered_id', node.fn.id)
         registered = get_registered(registered_identifier)
         if registered is None: raise CodegenError(f'function {node.fn.id!r} is not registered', node)
@@ -1456,6 +1464,7 @@ class LLVMCodeGen:
         return self.builder.load(result_ptr)
 
     def _runtime_call(self, name, return_type, arg_types, args):
+        self.python_operations.add(f'string:{name}')
         pointer_type = ir.PointerType(ir.FunctionType(return_type, arg_types))
         pointer = self.builder.inttoptr(ir.Constant(ir_i64, callback_address(name)), pointer_type)
         return self.builder.call(pointer, args)
@@ -1468,6 +1477,7 @@ class LLVMCodeGen:
         return result
 
     def _object_call(self, name, return_type, args, keywords=()):
+        self.python_operations.add(name)
         arg_types = [arg.type for arg in args]
         address = object_callback_address(name, wrap_type(return_type), [wrap_type(ty) for ty in arg_types], keywords)
         pointer_type = ir.PointerType(ir.FunctionType(
@@ -1478,6 +1488,10 @@ class LLVMCodeGen:
         return result
 
     def _boxed_value(self, node):
+        if isinstance(node, (core.LitStr, core.LitObject)):
+            return self._literal_object(node.value)
+        if isinstance(node, (core.LitInt, core.LitFloat, core.LitBool)):
+            return self._literal_object(node.n)
         return self._box(self.visit(node), node.type)
 
     def _box(self, value, ty):

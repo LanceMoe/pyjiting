@@ -2,6 +2,14 @@
 
 All notable changes to Pyjiting are documented in this file.
 
+## 0.11.0
+
+- Optionally reuse verified, address-independent MCJIT objects across processes
+  using JITContext(cache_dir=...) or PYJITING_CACHE_DIR. Keep memory caching by default.
+- Add explain() for backend selection, fallback reasons, Python calls and cache results.
+- Avoid repeated boxing of immutable literals, add differential coverage and benchmark
+  order processing and numeric workloads with cold and warm timings.
+
 ## 0.10.0
 
 - Lower assignment expressions, immediate lambdas, simple imports, explicit raises and single-clause generator

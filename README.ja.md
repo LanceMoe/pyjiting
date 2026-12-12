@@ -58,7 +58,7 @@ Pyjiting は、関数が最初に呼び出されたタイミングでネイテ�
 | 特化 | スカラ／配列／文字列シグネチャごとの特化、決定論的な命名、並行コンパイルの分離、ネイティブ JIT 関数間呼び出し | `tests/test_specialization.py`、`tests/test_extensions.py` |
 | スカラ | `bool`、`int32`、`int64`、`float32`、`float64`。決定論的な型昇格および固定幅整数のラップアラウンド | `tests/test_infer.py`、`tests/test_arith.py` |
 | 演算 | `+ - * / // % **`、単項 `-`、Python 互換の floor/mod 符号規則、定数整数べき乗、NaN を考慮した真理値判定 | `tests/test_arith.py` |
-| 制御フロー | `if`、`while`、`range`、一次元配列／文字列の反復、`break`、`continue`、ループ `else` | `tests/test_control_flow.py`、`tests/test_extensions.py` |
+| 制御フロー | `if`、`while`、`range`、多次元配列／文字列の反復、`break`、`continue`、ループ `else` | `tests/test_control_flow.py`、`tests/test_extensions.py` |
 | 文字列 | Unicode 値、比較／包含判定、完全なスライス、連結／反復、変換、文字種判定、検索、`ord`／`chr` | `tests/test_string.py`、`tests/test_string_phase2.py` |
 | タプル | 固定長と可変長、動的添字、スライス、連結、反復演算、反復、比較、アンパック | `tests/test_tuple_phase4.py`、`tests/test_builtin_types.py` |
 | その他の組み込み型 | `complex`、`bytes`、`bytearray`、`memoryview`、`range`、`slice`、`None`、オプショナル型注釈 | `tests/test_builtin_types.py` |
@@ -66,7 +66,7 @@ Pyjiting は、関数が最初に呼び出されたタイミングでネイテ�
 | 集合 | `set` と `frozenset`、リテラルと内包表記、反復、集合演算、比較、標準メソッド | `tests/test_set.py` |
 | 辞書 | `**` 展開を含むリテラル、内包表記、`dict()`、キーによる読み書き、動的ビュー、マージ演算、標準メソッド | `tests/test_dict.py` |
 | 配列 | 10 種のネイティブ dtype、安全な添字、多次元 Strided アクセス、行反復、多次元全体の `sum`／`any`／`all` スカラーリダクション | `tests/test_array.py`、`tests/test_extensions.py`、`tests/test_numeric_phase3.py` |
-| Python 構文 | f 文字列、キーワード／可変長引数、CPython で実行するジェネレータ、例外処理、コンテキスト管理、構造パターンマッチ、非同期関数とクロージャ | `tests/test_python_syntax.py` |
+| Python 構文 | f 文字列、キーワード／可変長引数、CPython で実行するジェネレータ、例外処理、コンテキスト管理、クラスパターン、非同期関数とクロージャ | `tests/test_python_syntax.py` |
 | 組み込み関数 | Python ランタイムによる `round`、`pow`、`min`／`max`、`sorted`、`map`、`filter`、`zip` などと、ネイティブの数値・文字列演算 | `tests/test_python_builtins.py`、`tests/test_numeric_phase3.py` |
 | 定数 | `@jit` 適用時に不変スカラ／文字列のグローバルおよびクロージャ値をキャプチャ | `tests/test_numeric_phase3.py` |
 | アノテーションとコールバック | スカラ／文字列アノテーション、`np.ndarray` dtype の遅延特化、型注釈付き `@reg` | `tests/test_parser.py`、`tests/test_reg_callback.py`、`tests/test_extensions.py` |
@@ -84,7 +84,7 @@ JIT は `complex`、`bytes`、`bytearray`、`memoryview`、`range`、`slice`、`
 
 ### 数値と配列のセマンティクス
 
-Pyjiting は、任意精度の Python 整数ではなく、固定幅の Int32/Int64 を使用します。スカラの混在演算は決定論的な昇格規則に従います。int32 は必要に応じて int64 へ昇格し、float32 は int64 または float64 と演算された場合に float64 へ昇格します。`/` 演算は常に浮動小数点数を返します。代入処理では安全な型昇格のみが許可されるため、通常の Python `int` を int32 配列に代入する場合は、あらかじめ `np.int32` へ明示的にキャストする必要があります。
+Pyjiting は、任意精度の Python 整数ではなく、固定幅の Int32/Int64 を使用します。スカラの混在演算は決定論的な昇格規則に従います。int32 は必要に応じて int64 へ昇格し、float32 は int64 または float64 と演算された場合に float64 へ昇格します。`/` 演算は常に浮動小数点数を返します。Python の整数を int32 配列に代入する場合は NumPy が範囲を検査します。
 
 整数演算は 2 の補数表現による固定幅の挙動に準拠します。特に、符号付き最小整数を -1 で割った場合でも任意精度への昇格は行われず、オーバーフローして符号付き最小整数のままとなります。
 
@@ -103,9 +103,25 @@ Pyjiting は、任意精度の Python 整数ではなく、固定幅の Int32/In
 
 LLVM 関数内で f 文字列を利用でき、変換とネストした書式指定は Python の書式化プロトコルを使います。`round`、`pow`、`bin`、`oct`、`hex`、`ascii`、`callable`、`getattr`、`hasattr`、`map`、`filter`、`print` などは Python ランタイムを使います。`min` と `max` は `key` と `default`、`sorted` は `key` と `reverse`、`zip` は `strict` に対応します。
 
-通常のクラスと dataclass のインスタンスを引数や戻り値として利用できます。`int`、`float`、`bool`、`str` のフィールド注釈から演算の型を推論します。属性の取得・更新、メソッドと記述子は Python が処理します。`assert` とリテラルの `match`（ガード、`|`、`_` を含む）は LLVM の分岐に変換します。シーケンス、マッピング、クラスパターンは CPython が実行します。`examples/example_records.py` を参照してください。
+通常のクラスと dataclass のインスタンスを引数や戻り値として利用できます。`int`、`float`、`bool`、`str` のフィールド注釈から演算の型を推論します。属性の取得・更新、メソッドと記述子は Python が処理します。`assert` とリテラルの `match`（ガード、`|`、`_` を含む）は LLVM の分岐に変換します。クラスパターンは CPython が実行します。`examples/example_records.py` を参照してください。
 
-ジェネレータ式、`yield`、`yield from`、`try`／`except`／`finally`、`with`、構造パターンを含む `match`、非同期構文、ネストした定義、ラムダ、または `locals()` など呼び出しフレームに依存する組み込み関数を直接使う場合は、関数全体を CPython で実行します。通常の JIT 入口から使え、LLVM 関数からも呼び出せます。`runtime_stats(compiled)['backend']` は `'llvm'` または `'cpython'` を返し、`python_features` で CPython の選択理由を確認できます。 `fallback_calls` はフォールバックの成功回数を表します。両方のバックエンドを使う場合は `mixed` と表示します。Python コールバックがネイティブ配列引数のレイアウトや書き込み権限を変更すると、呼び出しは中断されます。
+ネイティブモードでは代入式、即時呼び出しのラムダ、単純な import、単一節の `sum`、`any`、`all` のジェネレータ式をコンパイルします。シーケンスとマッピングの分岐は LLVM、パターンの判定は Python が担当します。ジェネレータを返す関数、クラスパターン、例外処理、`with`、非同期処理、ネストした定義、`locals()` などは CPython で実行します。
+
+### コンパイル診断と永続キャッシュ
+
+`explain(fn)` は関数を実行せずにモード、バックエンド、選択理由、Python 呼び出しと特化情報を返します。`pending` は特化前を示します。
+
+既定ではメモリキャッシュを使います。プロセス間で再利用する場合はインポート前に `PYJITING_CACHE_DIR` を設定するか、`JITContext(cache_dir=...)` に自分が管理する非公開のディレクトリを指定します。キャッシュには実行可能な機械語が含まれます。IR、バージョン、LLVM ターゲット、CPU 特性が一致した場合は最適化とコード生成を省略します。プロセス固有のポインタや外部 JIT リンクを持つコードはメモリ内でのみ再利用します。
+
+```python
+from pathlib import Path
+from pyjiting import JITContext, explain
+
+with JITContext(cache_dir=Path.home() / '.cache' / 'pyjiting') as ctx:
+    total = ctx.from_source('def total(n): return sum(i*i for i in range(n))')
+    print(total(1000))
+    print(explain(total)['signatures'][0]['disk_cache'])
+```
 
 LLVM 関数では `compiled.specialize(*args, **kwargs)` で実行せずにコンパイルでき、`runtime_stats(compiled)` と `inspect_specializations(compiled)` で統計を、`get_llvm_ir(compiled, *args, **kwargs)` で IR を確認できます。統計にはコンパイル待機、シグネチャごとのコンパイル回数、失敗情報、文字列ランタイムと登録コールバックの呼び出しが含まれます。`JITContext` は独立したエンジン、モジュールと特化の上限、明示的なクローズ、および登録コールバックの解放を提供します。
 
@@ -312,7 +328,7 @@ pyjiting/
 本プロジェクトは研究・教育を目的としたプロトタイプ実装であり、プロダクション環境での利用を想定したものではありません。主な制限事項は以下の通りです。
 
 * LLVM コンパイルは静的に型付けできる Python の一部を対象とします。CPython で実行する関数には LLVM の特化や IR はありません。
-* `for` は `range`、リスト、集合、辞書、タプル、文字列、バイナリシーケンス、一次元配列に対応します。コンパイル時に range の step が 0 と分かる場合はエラーになります。
+* `for` は `range`、リスト、集合、辞書、タプル、文字列、バイナリシーケンス、多次元配列に対応します。コンパイル時に range の step が 0 と分かる場合はエラーになります。
 * 実行時のゼロ除算は `ZeroDivisionError` を送出します。動的にステップ数が 0 となった range は、JIT のエラーハンドリング ABI 経由で `ValueError` を送出します。
 * 具体的な戻り型の関数は、すべての制御フローパスで値を返します。オプショナル型、共用体、オブジェクト型の場合は暗黙に `None` を返せます。
 * 整数のべき乗では定数の指数はネイティブ演算を、動的な指数は Python の演算を使います。

@@ -8,6 +8,7 @@ import functools
 import hashlib
 import inspect
 import itertools
+import os
 import sys
 import threading
 from time import perf_counter_ns, time_ns
@@ -20,6 +21,7 @@ import numpy as np
 from llvmlite import ir
 
 from .codegen import LLVMCodeGen
+from .disk_cache import DiskCache
 from .errors import (CodegenError, CompileError, FallbackWarning, InferError, RuntimeClosedError,
                      RuntimeResourceError, SpecializationLimitError)
 from .infer import TypeInferencer
@@ -43,7 +45,7 @@ llvm.initialize_native_asmprinter()
 
 
 class RuntimeState:
-    def __init__(self, *, max_specializations=None, max_modules=None):
+    def __init__(self, *, max_specializations=None, max_modules=None, cache_dir=None):
         if (max_specializations is not None and
                 (not isinstance(max_specializations, int) or max_specializations < 1)):
             raise ValueError('max_specializations must be a positive integer or None')
@@ -53,6 +55,7 @@ class RuntimeState:
         self.compile_lock = self.cache_lock
         self.engine_lock = threading.RLock()
         self.compilation_unit_ids = itertools.count(1)
+        self.symbol_counts = {}
         self.function_cache = {}
         self.function_signatures = {}
         self.compilation_states = {}
@@ -73,6 +76,9 @@ class RuntimeState:
         self.registered_functions = []
         self.target_machine = llvm.Target.from_default_triple().create_target_machine()
         self.engine = llvm.create_mcjit_compiler(llvm.parse_assembly(''), self.target_machine)
+        if cache_dir is None:
+            cache_dir = os.environ.get('PYJITING_CACHE_DIR')
+        self.disk_cache = DiskCache(cache_dir, self.engine) if cache_dir else None
 
     def ensure_open(self):
         if self.closed:
@@ -258,7 +264,14 @@ def ensure_compilation_unit(tree):
             fingerprint_source = _fingerprint_value(tree)
             tree.semantic_fingerprint = hashlib.sha256(fingerprint_source.encode()).hexdigest()
             base_symbol = getattr(tree, 'symbol', tree.fname)
-            tree.symbol = f'{base_symbol}_{tree.semantic_fingerprint[:12]}_u{unit_id:x}'
+            stem = f'{base_symbol}_{tree.semantic_fingerprint[:12]}'
+            ordinal = unit_id
+            if state.disk_cache:
+                # Stable across processes even when unrelated functions are
+                # decorated in a different order. Keep local duplicates unique.
+                ordinal = state.symbol_counts.get(stem, 0) + 1
+                state.symbol_counts[stem] = ordinal
+            tree.symbol = f'{stem}_u{ordinal:x}'
     return unit_id
 
 
@@ -372,19 +385,38 @@ def compile_specialization(tree, arg_types):
                                   reg_resolver=resolve_reg)
         module = ir.Module(name=f'pyjiting.{symbol}')
         module.triple = llvm.get_default_triple()
-        llfunc = LLVMCodeGen(module, function_type.return_type, arg_types).visit(specialized)
+        generator = LLVMCodeGen(module, function_type.return_type, arg_types)
+        llfunc = generator.visit(specialized)
+        unoptimized_ir = str(module)
         with state.engine_lock:
-            binding_module = llvm.parse_assembly(str(module)); binding_module.verify()
-            # Native code keeps embedded Python object handles for as long as
-            # the engine retains the module, including after a cache clear.
+            binding_module = llvm.parse_assembly(unoptimized_ir)
+            binding_module.verify()
             setattr(binding_module, 'python_roots', getattr(module, 'python_roots', ()))
-            pto = llvm.create_pipeline_tuning_options(speed_level=3); pto.loop_vectorization = True
-            pass_builder = llvm.create_pass_builder(state.target_machine, pto)
-            unoptimized_ir = str(module)
-            pass_builder.getModulePassManager().run(binding_module, pass_builder)
-            optimized_ir = str(binding_module)
-            state.engine.add_module(binding_module); state.engine.finalize_object()
+            cache = state.disk_cache
+            status = 'disabled'
+            path = optimized_ir = cached = None
+            if cache:
+                path, optimized_ir, cached = cache.lookup(unoptimized_ir, binding_module)
+                status = 'process-local' if path is None else 'miss'
+            if cached is None:
+                pto = llvm.create_pipeline_tuning_options(speed_level=3)
+                pto.loop_vectorization = True
+                pass_builder = llvm.create_pass_builder(state.target_machine, pto)
+                pass_builder.getModulePassManager().run(binding_module, pass_builder)
+                optimized_ir = str(binding_module)
+            setattr(binding_module, 'cache_path', path)
+            setattr(binding_module, 'cached_object', cached)
+            state.engine.add_module(binding_module)
+            state.engine.finalize_object()
             wrapper = wrap_module(arg_types, llfunc, state.engine, function_type.return_type)
+            if cache and path is not None:
+                data = getattr(binding_module, 'compiled_object', None)
+                if getattr(binding_module, 'cache_hit', False):
+                    status = 'hit'
+                elif not data or not cache.store(path, optimized_ir, data):
+                    status = 'write-failed'
+                setattr(binding_module, 'cached_object', None)
+                setattr(binding_module, 'compiled_object', None)
         with state.cache_lock:
             state.retained_modules.append(binding_module)
             state.function_signatures[key] = function_type
@@ -394,6 +426,8 @@ def compile_specialization(tree, arg_types):
                 'argument_types': tuple(map(str, arg_types)),
                 'return_type': str(function_type.return_type),
                 'native_symbol': symbol,
+                'disk_cache': status,
+                'python_operations': tuple(sorted(generator.python_operations)),
                 'compile_time_ns': perf_counter_ns() - started_ns,
                 'compile_count': 1,
                 'generation': generation,
@@ -463,6 +497,8 @@ def _wrapper_for_tree(tree, fn, fallback=False, max_specializations=DEFAULT_MAX_
     python_features = tree.python_features
     tree.python_calls = 0
     tree.fallback_calls = 0
+    tree.last_fallback = None
+    tree.last_unsupported = None
     tree.numeric_lists = numeric_list_candidates(tree)
     tree.slot_candidates = _slot_candidates(tree)
     tree.scalar_returns = ()
@@ -474,6 +510,7 @@ def _wrapper_for_tree(tree, fn, fallback=False, max_specializations=DEFAULT_MAX_
 
     def warn_fallback(error):
         nonlocal warned
+        tree.last_fallback = f'{type(error).__name__}: {error}'
         warned = emit_fallback_warning(
             fallback_warning, warned, tree.fname, error, stacklevel=3)
 
@@ -518,6 +555,7 @@ def _wrapper_for_tree(tree, fn, fallback=False, max_specializations=DEFAULT_MAX_
             try:
                 compiled, normalized, arg_types = _prepare_call(tree, normalized)
             except _UnsupportedType as error:
+                tree.last_unsupported = str(error)
                 if not fallback:
                     raise
                 raise InferError(str(error)) from error
@@ -586,6 +624,7 @@ def _jit_with_state(state, fn: Any = None, *, mode: str = 'native', fallback: bo
         tree.mode = mode
         tree.python_features = ('frontend fallback',)
         tree.python_calls = tree.fallback_calls = 0
+        setattr(tree, 'last_fallback', f'{type(error).__name__}: {error}')
         ensure_compilation_unit(tree)
         warned = False
 
@@ -696,6 +735,8 @@ def runtime_stats(function=None):
                 'compile_time_ns': sum(state.specialization_metrics[key]['compile_time_ns'] for key in keys),
                 'calls': tree.python_calls + tree.fallback_calls + sum(state.specialization_metrics[key]['calls'] for key in keys),
                 'fallback_calls': tree.fallback_calls,
+                'last_fallback': tree.last_fallback,
+                'last_unsupported': getattr(tree, 'last_unsupported', None),
                 'backend': backend,
                 'mode': tree.mode,
                 'python_features': tree.python_features,
@@ -750,6 +791,30 @@ def clear_cache(function=None):
         return len(targets)
 
 
+def explain(function):
+    """Describe lowering decisions without compiling or executing the function."""
+    if function is None:
+        raise TypeError('explain expects a @jit function')
+    stats = runtime_stats(function)
+    reasons = list(stats['python_features'])
+    if stats['last_fallback']:
+        reasons.append(stats['last_fallback'])
+    elif stats['last_unsupported']:
+        reasons.append(stats['last_unsupported'])
+    for failure in stats['failures']:
+        message = f"{failure['error_type']}: {failure['message']}"
+        if message not in reasons:
+            reasons.append(message)
+    signatures = stats['signatures']
+    backend = stats['backend']
+    if not signatures and backend == 'llvm':
+        backend = 'failed' if reasons else 'pending'
+    return {'mode': stats['mode'], 'backend': backend,
+            'reasons': tuple(reasons), 'fallback_calls': stats['fallback_calls'],
+            'python_operations': tuple(sorted({op for sig in signatures for op in sig['python_operations']})),
+            'signatures': signatures}
+
+
 def inspect_specializations(function):
     return runtime_stats(function)['signatures']
 
@@ -770,9 +835,9 @@ def get_llvm_ir(function, *sample_args, optimized=False, **sample_kwargs):
 class JITContext:
     """Own an isolated MCJIT engine and its specialization resources."""
 
-    def __init__(self, *, max_specializations=None, max_modules=None):
+    def __init__(self, *, max_specializations=None, max_modules=None, cache_dir=None):
         self._state = RuntimeState(
-            max_specializations=max_specializations, max_modules=max_modules)
+            max_specializations=max_specializations, max_modules=max_modules, cache_dir=cache_dir)
 
     def jit(self, fn=None, *, mode: str = 'native', fallback: bool = False,
             max_specializations: int | None = DEFAULT_MAX_SPECIALIZATIONS,

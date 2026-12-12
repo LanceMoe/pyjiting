@@ -67,7 +67,7 @@ Pyjiting compiles a function to native code when it is first called. A function 
 | Sets | `set` and `frozenset`, displays and comprehensions, iteration, algebra, comparisons, and standard methods | `tests/test_set.py` |
 | Dictionaries | Displays with `**`, comprehensions, `dict()`, key access and updates, live views, merge operators, and standard methods | `tests/test_dict.py` |
 | Arrays | Ten native ndarray dtypes; checked indexing, strided multidimensional access, row iteration, and multidimensional scalar `sum`/`any`/`all` reductions | `tests/test_array.py`, `tests/test_extensions.py`, `tests/test_numeric_phase3.py` |
-| Python syntax | f-strings, keyword and variadic calls, and a CPython backend for generators, exception handling, context managers, structural pattern matching, async functions and closures | `tests/test_python_syntax.py` |
+| Python syntax | f-strings, keyword and variadic calls, and a CPython backend for generators, exception handling, context managers, class patterns, async functions and closures | `tests/test_python_syntax.py` |
 | Built-in functions | `round`, `pow`, `min`/`max`, `sorted`, `map`, `filter`, `zip` and more through the Python runtime, plus native numerical and string intrinsics | `tests/test_python_builtins.py`, `tests/test_numeric_phase3.py` |
 | Constants | Immutable scalar/string globals and closure values captured when `@jit` is applied | `tests/test_numeric_phase3.py` |
 | Annotations and callbacks | Scalar/string annotations, deferred `np.ndarray` dtype specialization, and persistent annotated `@reg` callbacks | `tests/test_parser.py`, `tests/test_reg_callback.py`, `tests/test_extensions.py` |
@@ -87,11 +87,11 @@ Annotations such as `int | None`, `Optional[int]`, and `object` use Python objec
 
 ### Numeric and array semantics
 
-pyjiting uses fixed-width Int32/Int64 values, not arbitrary-precision Python integers. Mixed scalar operations use deterministic promotion: int32 widens to int64 as needed, float32 widens to float64 when combined with int64 or float64, and `/` produces a floating result. Assignment allows widening only, so a Python `int` must be explicitly converted to `np.int32` before storing into an int32 array.
+pyjiting uses fixed-width Int32/Int64 values, not arbitrary-precision Python integers. Mixed scalar operations use deterministic promotion: int32 widens to int64 as needed, float32 widens to float64 when combined with int64 or float64, and `/` produces a floating result. NumPy checks the range when a Python integer is written to an int32 array.
 
 Integer arithmetic follows two's-complement fixed-width behavior. In particular, the minimum signed integer divided by -1 remains the minimum signed integer, rather than attempting arbitrary-precision promotion.
 
-Array descriptors carry `data`, `ndim`, `shape`, byte `strides`, `itemsize`, NumPy flags, and a reference to the Python array. That reference preserves NumPy behavior in `list(array)` and preserves the array object in `[array]`. Element reads and writes support checked negative indices and multidimensional, transposed, sliced, negative-stride, byte-strided, and unaligned NumPy views. Loads and stores use alignment-safe accesses; an actual write to a read-only view raises `ValueError("assignment destination is read-only")`. Out-of-range element or shape indices raise `IndexError`; an index-count mismatch raises `ValueError`. Array creation, slices, broadcasting, matrix multiplication and ufuncs call NumPy on the original objects. Views share storage. See `examples/example_numpy_pipeline.py`.
+Array descriptors carry `data`, `ndim`, `shape`, byte `strides`, `itemsize`, NumPy flags, and a reference to the Python array. That reference preserves NumPy behavior in `list(array)` and preserves the array object in `[array]`. Element reads and writes support checked negative indices and multidimensional, transposed, sliced, negative-stride, byte-strided, and unaligned NumPy views. Loads and stores use alignment-safe accesses; an actual write to a read-only view raises `ValueError("assignment destination is read-only")`. Out-of-range element or shape indices raise `IndexError`. Partial indices return NumPy views. Array creation, slices, broadcasting, matrix multiplication and ufuncs call NumPy on the original objects. Views share storage. See `examples/example_numpy_pipeline.py`.
 Strided arrays of any rank support native whole-array `sum`, `any`, and `all`; int32/float32 sums widen to int64/float64 and empty identities match Python. Use `np.sum(x, axis=...)` or `x.sum(axis=...)` for NumPy reductions, including `keepdims` and negative axes.
 
 Immutable numeric and string globals/nonlocals are frozen into Core literals when `@jit` is applied. Native `math` support includes `sin`, `cos`, `sqrt`, `exp`, `log`, `log2`, `log10`, floating classification, and the standard constants. Domain and range failures use the JIT error ABI.
@@ -106,9 +106,25 @@ Each specialization is keyed by its decorated compilation-unit identity and argu
 
 F-strings run inside LLVM functions and use Python's formatting protocol for conversions and nested format specifications. Common builtins such as `round`, `pow`, `bin`, `oct`, `hex`, `ascii`, `callable`, `getattr`, `hasattr`, `map`, `filter` and `print` use the Python object runtime. `min` and `max` accept `key` and `default`, `sorted` accepts `key` and `reverse`, and `zip` accepts `strict`.
 
-Ordinary classes and dataclasses can be passed to and returned from JIT functions. The compiler uses scalar field annotations (`int`, `float`, `bool`, `str`) for arithmetic. Python handles attribute lookup, mutation, methods and descriptors. `assert` and literal `match` cases, including guards, alternatives and `_`, use LLVM control flow. Sequence, mapping and class patterns use CPython. See `examples/example_records.py`.
+Ordinary classes and dataclasses can be passed to and returned from JIT functions. For guarded slots the compiler uses scalar field annotations (`int`, `float`, `bool`, `str`) for arithmetic. Python handles attribute lookup, mutation, methods and descriptors. `assert` and literal `match` cases, including guards, alternatives and `_`, use LLVM control flow. Class patterns use CPython. See `examples/example_records.py`.
 
-Functions containing generator expressions, `yield` or `yield from`, `try`/`except`/`finally`, `with`, structural `match`, async syntax, nested definitions, lambdas, or direct uses of frame-dependent builtins such as `locals()` use CPython for the entire function. They work with the normal JIT entry points and can be called by LLVM functions. `runtime_stats(compiled)['backend']` reports `'llvm'` or `'cpython'`, and `python_features` lists the constructs that selected CPython. The `fallback_calls` counter tracks completed fallback calls. A function using both backends reports `mixed`. Python callbacks must preserve the layout and write permissions of native array arguments. Changing them aborts the call.
+Native mode compiles ordinary assignment expressions, immediate lambdas, simple imports and single-clause `sum`, `any` and `all` generator expressions. It can batch projections over Python records. LLVM dispatches sequence and mapping cases with Python pattern probes. Escaping generators, class patterns, exception handlers, `with`, async functions, nested definitions and frame-sensitive operations such as `locals()` use CPython.
+
+### Compilation diagnostics and persistent caching
+
+`explain(fn)` reports the selected mode, backend, reasons, Python operations and specialization metadata without running the function. A pending function has no compiled signature yet. `python_operations` lists generated calls, including code on untaken branches.
+
+The in-memory cache is on by default. For cross-process reuse, set `PYJITING_CACHE_DIR` before importing Pyjiting or pass a private directory to `JITContext(cache_dir=...)`. The directory holds executable machine code. Only use a path you control. The key includes the generated IR, version, LLVM target and CPU features. Cache hits still parse and check the IR but skip optimization and object emission. Modules containing process addresses or external JIT links stay in memory. `clear_cache()` evicts memory entries. To reclaim disk space, remove the `.pjobj` files when idle.
+
+```python
+from pathlib import Path
+from pyjiting import JITContext, explain
+
+with JITContext(cache_dir=Path.home() / '.cache' / 'pyjiting') as ctx:
+    total = ctx.from_source('def total(n): return sum(i*i for i in range(n))')
+    print(total(1000))
+    print(explain(total)['signatures'][0]['disk_cache'])
+```
 
 For LLVM functions, use `compiled.specialize(*args, **kwargs)` to compile without executing, `runtime_stats(compiled)` and `inspect_specializations(compiled)` for metrics, and `get_llvm_ir(compiled, *args, **kwargs)` for diagnostics. Statistics include compile waits, per-signature compile counts, failure details, string runtime calls, and registered callback calls. `JITContext` provides an isolated engine, module and specialization budgets, explicit close semantics, and cleanup of callbacks registered through that context.
 

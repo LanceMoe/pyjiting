@@ -206,7 +206,14 @@ class TypeInferencer:
         self.env = before
         return node.type
 
-    visit_Comprehension = visit_BlockExpr
+    def visit_Comprehension(self, node):
+        if hasattr(node, 'batch'):
+            iterable = node.body[1].iterable
+            if is_boxed(self.visit(iterable)):
+                node.batch_input = iterable
+                node.type = object_t
+                return node.type
+        return self.visit_BlockExpr(node)
 
     def visit_Global(self, node):
         node.type = object_t

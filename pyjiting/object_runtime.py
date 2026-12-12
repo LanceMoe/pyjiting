@@ -195,6 +195,7 @@ _operations = {
     'assert_failed': _assert_failed, 'require_bound': _require_bound,
     'new_buffer': new_buffer, 'buffer_address': buffer_address, 'finish_buffer': finish_buffer,
     'list_literal': lambda *items: list(items),
+    'reduce_records': lambda reduce, records: reduce(records),
     **OBJECT_CONSTRUCTORS, **OBJECT_CLASS_METHODS, **OBJECT_BUILTINS,
     **_primitives,
     **{f'inplace:{name}': function for name, function in _inplace_primitives.items()},

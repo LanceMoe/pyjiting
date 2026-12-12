@@ -12,7 +12,7 @@ from time import perf_counter_ns
 import llvmlite
 import numpy as np
 
-from pyjiting import clear_cache, jit, runtime_stats
+from pyjiting import clear_cache, explain, jit, runtime_stats
 
 
 @jit
@@ -56,6 +56,37 @@ def native_string_index(value, index):
 @jit
 def runtime_string_upper(value):
     return value.upper()
+
+
+@jit
+def order_total(prices, units, returned):
+    cents = 0
+    for i in range(len(prices)):
+        if not returned[i]:
+            cents += prices[i] * units[i]
+    return cents
+
+
+@jit
+def invoice_rows(rows):
+    return sum(row['cents'] for row in rows if row['paid'])
+
+
+def business_cases(repeat):
+    # Include both a numeric batch and Python records with object lookups.
+    n = 10_000
+    prices = np.arange(100, n + 100, dtype=np.int64)
+    units = (prices % 9 + 1).astype(np.uint8)
+    returned = prices % 7 == 0
+    rows = [{'cents': int(price), 'paid': bool(price % 3)} for price in prices[:500]]
+    cases = {}
+    for fn, args in ((order_total, (prices, units, returned)), (invoice_rows, (rows,))):
+        reference = getattr(fn, '__wrapped__')
+        expected = int(reference(*args))
+        clear_cache(fn)
+        for phase, op, count in [('cold', fn, 1), ('warm', fn, repeat), ('cpython', reference, repeat)]:
+            cases[f'{fn.__name__}_{phase}'] = measure(lambda: op(*args), count, expected)
+    return cases
 
 
 def measure(function, repeat, expected=None):
@@ -119,7 +150,9 @@ def run(repeat):
     warm_saving = python['median_ns'] - warm['median_ns']
     break_even = math.ceil(cold_overhead / warm_saving) if warm_saving > 0 else None
 
+    orders = business_cases(repeat)
     return {
+        'python_operations': {f.__name__: explain(f)['python_operations'] for f in (order_total, invoice_rows)},
         'environment': {
             'python': sys.version.split()[0],
             'platform': platform.platform(),
@@ -131,7 +164,7 @@ def run(repeat):
         'break_even_calls': {'scalar_vs_cpython': break_even},
         'runtime_callbacks': {'string_upper': callback_delta},
         'cases': {
-            **list_cases,
+            **orders, **list_cases,
             'scalar_cold': cold,
             'scalar_warm': warm,
             'scalar_cpython': python,

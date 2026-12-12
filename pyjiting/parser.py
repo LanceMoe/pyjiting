@@ -612,7 +612,27 @@ class ASTVisitor(ast.NodeVisitor):
 
     def _generator_reduction(self, node, operation):
         initial = core.LitInt(0, node) if operation == 'sum' else core.LitBool(operation == 'all', node)
-        return self._comprehension(node, initial, operation, [node.elt])
+        result = self._comprehension(node, initial, operation, [node.elt])
+        # For boxed records, repeated field lookups through ctypes dominate the
+        # loop. Batch a closed projection in one call. Leave external names,
+        # functions, and native array/range loops to the normal lowering.
+        clause = node.generators[0]
+        expressions = [node.elt, *clause.ifs]
+        if isinstance(clause.target, ast.Name) and isinstance(clause.iter, ast.Name):
+            parts = [part for expr in expressions for part in ast.walk(expr)]
+            if (any(isinstance(part, (ast.Attribute, ast.Subscript)) for part in parts)
+                    and not any(isinstance(part, (ast.Call, ast.comprehension)) for part in parts)
+                    and all(part.id == clause.target.id for part in parts if isinstance(part, ast.Name))):
+                import copy
+                generator = copy.deepcopy(node)
+                generator.generators[0].iter = ast.Name(id='_input', ctx=ast.Load())
+                expression = ast.parse('lambda _input: None', mode='eval')
+                assert isinstance(expression.body, ast.Lambda)
+                expression.body.body = ast.Call(func=ast.Name(id=operation, ctx=ast.Load()),
+                                                args=[generator], keywords=[])
+                compiled = compile(ast.fix_missing_locations(expression), '<jit reduction>', 'eval')
+                setattr(result, 'batch', eval(compiled, {'__builtins__': {operation: getattr(builtins, operation)}}))
+        return result
 
     def visit_ListComp(self, node):
         return self._comprehension(node, core.LitList([], node), 'append', [node.elt])
