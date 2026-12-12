@@ -10,12 +10,12 @@ def one_argument(value):
     return value + 1
 
 
-@jit
+@jit(fallback=False)
 def fixed_width_floor_div(value):
     return value // -1
 
 
-@jit
+@jit(fallback=False)
 def fixed_width_mod(value):
     return value % -1
 

@@ -50,7 +50,7 @@ def test_cache_configuration_validation_and_clear_target_validation():
 
 
 def test_deterministic_compilation_failures_are_cached_and_clearable():
-    @jit
+    @jit(fallback=False)
     def invalid(value):
         return missing(value)  # pyright: ignore[reportUndefinedVariable]
 

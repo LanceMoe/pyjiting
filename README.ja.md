@@ -2,7 +2,13 @@
 
 # Pyjiting
 
-`@jit` は速度優先の `mode="native"` が既定で、固定幅整数とグローバル定数を使います。`@jit(mode="python")` は Python オブジェクトの演算、任意精度整数、最新のグローバル値を優先します。対応する制御フローには LLVM を使い、未対応の場合は元の関数を実行します。`jit_from_source` と `JITContext` も同じモードをサポートします。`runtime_stats(fn)` で実行モードとバックエンドを確認できます。
+`@jit` の既定は速度優先の `mode="native"` です。ソースを取得できない場合やコンパイルできない場合は、元の Python 関数を実行します。グローバル変数とクロージャの現在値を参照し、配列に対する組み込み `sum`、`any`、`all` の動作を保ちます。`explain(fn)` でバックエンド、選択理由、Python 操作と所要時間を確認できます。
+
+任意精度整数や Python オブジェクトの演算が必要な場合は `@jit(mode="python")` を使います。既定では符号付き 64 ビットのスカラー演算を検査し、純粋な数値計算のオーバーフロー時に Python で再計算できます。コールバックや書き込みを実行した関数は再実行しません。安全に再計算できない場合は `OverflowError` が発生することがあります。NumPy のネイティブ演算には固定幅と型昇格の制約があります。
+
+**0.x からの移行**。`@jit(fallback=False)` は定数の固定、整数のラップアラウンド、配列全体の集約を含む従来の厳格な動作を保ちます。`fallback=True` は同じ演算規則で警告付きフォールバックを許可します。ソース文字列と `jit_from_source` の既定は従来どおりです。
+
+`precompile(fn, (1,), (1.0,))` で複数のシグネチャを事前コンパイルします。`parallel_map(fn, inputs, workers=4)` は独立した呼び出しを並列化し、結果を入力順に返します。副作用の順序は保証されません。`JITContext(cache_dir=path, cache_max_bytes=100_000_000)` は書き込み時にディスク使用量を制限し、終了時にコードメモリを解放します。`explain(fn)['average_execution_ns']` は変換を含む成功したコンパイル済み呼び出しの平均時間です。`vectorized` は最適化後の IR にベクトル型が含まれることを示します。
 
 同種の `int` または `float` のリストを読み取るループは、呼び出しごとに検査・コピーして Int64（固定幅）または Double の連続バッファで計算できます。単純な数値内包表記は一括でリスト化し、変更や別名を伴うリストは Python オブジェクトとして扱います。
 
@@ -65,10 +71,10 @@ Pyjiting は、関数が最初に呼び出されたタイミングでネイテ�
 | リスト | 異種および入れ子の要素、リテラル、内包表記、`list()`、添字とスライスによる読み書き・削除、反復、標準メソッド、引数と戻り値の同一性 | `tests/test_list.py` |
 | 集合 | `set` と `frozenset`、リテラルと内包表記、反復、集合演算、比較、標準メソッド | `tests/test_set.py` |
 | 辞書 | `**` 展開を含むリテラル、内包表記、`dict()`、キーによる読み書き、動的ビュー、マージ演算、標準メソッド | `tests/test_dict.py` |
-| 配列 | 10 種のネイティブ dtype、安全な添字、多次元 Strided アクセス、行反復、多次元全体の `sum`／`any`／`all` スカラーリダクション | `tests/test_array.py`、`tests/test_extensions.py`、`tests/test_numeric_phase3.py` |
+| 配列 | 11 種のネイティブ dtype、安全な添字、多次元 Strided アクセス、行反復、多次元全体の `sum`／`any`／`all` スカラーリダクション | `tests/test_array.py`、`tests/test_extensions.py`、`tests/test_numeric_phase3.py` |
 | Python 構文 | f 文字列、キーワード／可変長引数、CPython で実行するジェネレータ、例外処理、コンテキスト管理、クラスパターン、非同期関数とクロージャ | `tests/test_python_syntax.py` |
 | 組み込み関数 | Python ランタイムによる `round`、`pow`、`min`／`max`、`sorted`、`map`、`filter`、`zip` などと、ネイティブの数値・文字列演算 | `tests/test_python_builtins.py`、`tests/test_numeric_phase3.py` |
-| 定数 | `@jit` 適用時に不変スカラ／文字列のグローバルおよびクロージャ値をキャプチャ | `tests/test_numeric_phase3.py` |
+| 定数 | `@jit(fallback=False)` 適用時に不変スカラ／文字列のグローバルおよびクロージャ値をキャプチャ | `tests/test_numeric_phase3.py` |
 | アノテーションとコールバック | スカラ／文字列アノテーション、`np.ndarray` dtype の遅延特化、型注釈付き `@reg` | `tests/test_parser.py`、`tests/test_reg_callback.py`、`tests/test_extensions.py` |
 | 検証 | パーサのソース位置保持、推論ルール検証、生成された LLVM モジュールのバリデーション | `tests/test_parser.py`、`tests/test_codegen.py` |
 
@@ -80,18 +86,18 @@ Pyjiting は、関数が最初に呼び出されたタイミングでネイテ�
 
 JIT は `complex`、`bytes`、`bytearray`、`memoryview`、`range`、`slice`、`None` を受け取り、返せます。複素数演算、バイナリシーケンスのメソッド、バッファビュー、範囲とスライスの操作は Python に従います。バッファとビューの同一性を保ち、書き込み可能なビューの変更は元のバッファに反映されます。`split()`、`encode()`、`format()` などの文字列メソッドも Python で実行できます。
 
-`int | None`、`Optional[int]`、`object` などの注釈は、実行時に Python オブジェクトを使用します。共用体の各メンバー型は検査しません。固定タプルの要素を含め、真偽値は `bool` 型で返します。ネイティブの `int` は符号付き 64 ビットで、演算がオーバーフローするとラップします。`object` と注釈した引数は Python の算術を使います。ネイティブの配列引数はbool、int8/16/32/64、uint8/16/32 と float32/64 に対応します。その他の dtype と部分添字は NumPy で処理します。配列の戻り値はタプル内でも元の Python オブジェクトを保ちます。
+`int | None`、`Optional[int]`、`object` などの注釈は、実行時に Python オブジェクトを使用します。共用体の各メンバー型は検査しません。固定タプルの要素を含め、真偽値は `bool` 型で返します。厳格なネイティブモードの `int` は符号付き 64 ビットで、演算がオーバーフローするとラップします。`object` と注釈した引数は Python の算術を使います。ネイティブの配列引数はbool、int8/16/32/64、uint8/16/32/64 と float32/64 に対応します。その他の dtype と部分添字は NumPy で処理します。配列の戻り値はタプル内でも元の Python オブジェクトを保ちます。
 
 ### 数値と配列のセマンティクス
 
 Pyjiting は、任意精度の Python 整数ではなく、固定幅の Int32/Int64 を使用します。スカラの混在演算は決定論的な昇格規則に従います。int32 は必要に応じて int64 へ昇格し、float32 は int64 または float64 と演算された場合に float64 へ昇格します。`/` 演算は常に浮動小数点数を返します。Python の整数を int32 配列に代入する場合は NumPy が範囲を検査します。
 
-整数演算は 2 の補数表現による固定幅の挙動に準拠します。特に、符号付き最小整数を -1 で割った場合でも任意精度への昇格は行われず、オーバーフローして符号付き最小整数のままとなります。
+厳格なネイティブモードでは、整数演算は 2 の補数表現による固定幅の挙動に準拠します。特に、符号付き最小整数を -1 で割った場合でも任意精度への昇格は行われず、オーバーフローして符号付き最小整数のままとなります。
 
 配列ディスクリプタは `data`、`ndim`、`shape`、バイト単位の `strides`、`itemsize`、NumPy flags、元の配列への参照を保持します。`list(array)` では NumPy の反復の挙動が維持され、`[array]` では配列の同一性が維持されます。要素と shape の負添字および境界検査に対応し、転置、slice、負 stride、バイト stride、未アライン view も安全に処理します。実際に読み取り専用配列へ書き込むと `ValueError("assignment destination is read-only")` になります。範囲外は `IndexError`、添字数の不一致は `ValueError` です。配列生成、スライス、ブロードキャスト、行列積と ufunc は NumPy が一括実行します。ビューは元のメモリを共有します。`examples/example_numpy_pipeline.py` を参照してください。
-任意ランクの Strided 配列ではネイティブな全体 `sum`、`any`、`all` を利用でき、int32/float32 の和は int64/float64 へ拡張され、空配列の単位元は Python と一致します。軸に沿った集約は `np.sum(x, axis=...)` や `x.sum(axis=...)` で NumPy に委譲します。負の軸と `keepdims` に対応します。
+厳格なネイティブモードでは、任意ランクの Strided 配列ではネイティブな全体 `sum`、`any`、`all` を利用でき、int32/float32 の和は int64/float64 へ拡張され、空配列の単位元は Python と一致します。軸に沿った集約は `np.sum(x, axis=...)` や `x.sum(axis=...)` で NumPy に委譲します。負の軸と `keepdims` に対応します。
 
-不変の数値／文字列グローバルおよびクロージャ値は `@jit` 適用時に Core リテラルとして固定されます。ネイティブ `math` は `sin`、`cos`、`sqrt`、`exp`、`log`、`log2`、`log10`、浮動小数点分類、標準定数に対応し、domain/range エラーは JIT エラー ABI で伝播します。
+不変の数値／文字列グローバルおよびクロージャ値は `@jit(fallback=False)` 適用時に Core リテラルとして固定されます。ネイティブ `math` は `sin`、`cos`、`sqrt`、`exp`、`log`、`log2`、`log10`、浮動小数点分類、標準定数に対応し、domain/range エラーは JIT エラー ABI で伝播します。
 
 文字列は長さ付き UTF-32 ABI を使用し、Unicode コードポイントと埋め込み NUL を保持します。一時値と戻り値は呼び出し単位の arena で管理されます。スライスは省略、正、負、動的な非ゼロ step に対応し、包含判定、Unicode 大小文字変換、空白除去、置換、文字種判定、`ord`／`chr` は静的サブセット内で Python の意味論に従います。
 

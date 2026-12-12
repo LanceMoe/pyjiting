@@ -27,7 +27,7 @@ def test_typed_constructor_and_scalar_field_inference_preserve_identity():
     def create(x, y) -> Point:
         return Point(x, y)
 
-    @jit
+    @jit(fallback=False)
     def distance_squared(p: Point):
         return p.x * p.x + p.y * p.y
 

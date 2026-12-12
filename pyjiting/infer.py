@@ -89,12 +89,22 @@ class TypeInferencer:
         if node.python_features:
             raise InferError(f'{node.fname} uses the CPython backend', node)
         self.org_func_name = node.fname
+        self.guarded = getattr(node, 'guarded', False)
         self.return_annotation = node.return_annotation
         if self.arg_types is None:
             if any(arg.annotation is None for arg in node.args):
                 raise UnderDetermined('function arguments require a call specialization or annotations', node)
             self.arg_types = [arg.annotation for arg in node.args]
         if len(self.arg_types) != len(node.args): raise InferError('wrong number of arguments', node)
+        # Python callbacks and mutable objects preclude restarting a kernel
+        # when arithmetic overflows. Compute those integer expressions boxed.
+        self.object_int = (self.guarded and not any(is_array(t) for t in self.arg_types)
+                           and (any(is_boxed(t) for t in self.arg_types)
+                                or any(isinstance(n, (ast.Attribute, ast.Subscript))
+                                       or isinstance(n, ast.Call) and not (
+                                           isinstance(n.func, ast.Name)
+                                           and n.func.id in ('range', 'len', node.fname))
+                                       for stmt in node.definition.body for n in ast.walk(stmt))))
         for arg, actual in zip(node.args, self.arg_types):
             if isinstance(actual, InstanceType) and isinstance(arg.annotation, InstanceType) and actual.cls is arg.annotation.cls:
                 ty = actual
@@ -116,7 +126,8 @@ class TypeInferencer:
                 and len(self.return_type.elements) == len(node.return_annotation.elements)):
             # A structural hint cannot determine the contents of dynamic members.
             self.return_type = object_t
-        elif node.return_annotation:
+        elif node.return_annotation and not (self.object_int and self.return_type == object_t
+                                             and node.return_annotation == int64_t):
             self.return_type = self._coerce(self.return_type, node.return_annotation, node)
         if self.return_type != void_t and node.return_annotation != object_t and not self._always_returns(node.body):
             if node.return_annotation is not None:
@@ -433,6 +444,10 @@ class TypeInferencer:
                 if complex_t in (left, right) and node.fn in ('add#', 'sub#', 'mult#', 'div#', 'pow#'):
                     node.type = complex_t
                 return node.type
+            if (self.object_int and is_integer(left) and is_integer(right)
+                    and node.fn in ('add#', 'sub#', 'mult#', 'pow#', 'floordiv#')):
+                node.operand_type = node.type = object_t
+                return object_t
             if node.fn in core.BITWISE_OPS:
                 node.operand_type = node.type = self._bitwise_type(left, right, node)
                 return node.type
@@ -461,7 +476,8 @@ class TypeInferencer:
             node.operand_type = node.type = common; return common
         if node.fn in ('neg#', 'pos#', 'invert#'):
             ty = self.visit(node.args[0])
-            if is_boxed(ty) or is_array(ty) or node.fn == 'invert#' or ty == bool_t:
+            if (is_boxed(ty) or is_array(ty) or node.fn == 'invert#' or ty == bool_t
+                    or self.object_int and is_integer(ty)):
                 node.operand_type = object_t
                 node.type = complex_t if ty == complex_t and node.fn != 'invert#' else object_t
                 return node.type
@@ -684,7 +700,8 @@ class TypeInferencer:
             'any': lambda: len(arg_types) == 1 and is_array(arg_types[0]),
             'all': lambda: len(arg_types) == 1 and is_array(arg_types[0]),
         }.get(name)
-        if name in always_boxed or native_builtin is not None and not native_builtin():
+        if (name in always_boxed or native_builtin is not None and not native_builtin()
+                or self.guarded and name in ('sum', 'all', 'any') and is_array(arg_types[0])):
             self._boxed_types(arg_types, node)
             node.object_runtime = name
             node.type = _BOXED_BUILTINS.get(name, object_t)

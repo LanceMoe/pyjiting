@@ -11,6 +11,10 @@ class InferError(CompileError):
     """Raised when a program cannot be assigned a valid static type."""
 
 
+class ContextMismatchError(InferError):
+    """A native call cannot cross context lifetimes."""
+
+
 class InfiniteType(InferError):
     """Raised when unification would construct an infinite type."""
 

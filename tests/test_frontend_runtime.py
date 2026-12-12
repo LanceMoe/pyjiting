@@ -22,7 +22,7 @@ def test_source_retrieval_failure_has_a_compile_error_with_remediation():
     exec('def generated(value):\n    return value + 1', namespace)
 
     with pytest.raises(CompileError, match=r'use jit\.from_source'):
-        jit(namespace['generated'])
+        jit(namespace['generated'], fallback=False)
 
 
 def test_fallback_mode_runs_the_original_function_and_warns_once():

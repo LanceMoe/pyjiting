@@ -12,7 +12,7 @@ from .errors import CodegenError
 from .intrinsics import (MATH_INTRINSICS, STRING_INTRINSICS, STRING_PREDICATES,
                          STRING_TRANSFORMS)
 from .object_runtime import callback_address as object_callback_address
-from .ll_types import mangler, wrap_type
+from .ll_types import ERROR_INT_OVERFLOW, mangler, wrap_type
 from .registry import get as get_registered, keep_callback, record_callback
 from .types import (PYTHON_TYPES, InstanceType, TupleType, bool_t, double64_t, float32_t, int32_t, int64_t,
                     is_array, is_boxable, is_boxed, is_float, is_integer, is_string, is_tuple,
@@ -208,6 +208,8 @@ class LLVMCodeGen:
         self.set_block(clean_block)
 
     def visit_Fun(self, node):
+        self.checked = getattr(node, 'guarded', False) and not any(
+            is_array(arg) and arg.ndim is not None for arg in self.args)
         self.org_func_name = node.fname
         self.python_scope = (getattr(node, 'namespace', {}), node.closure_cells)
         self.runtime_state = getattr(node, 'runtime_state', None)
@@ -840,6 +842,13 @@ class LLVMCodeGen:
         if result is None: raise CodegenError(f'no common type for {left}, {right}')
         return result
 
+    def _integer_op(self, op, left, right):
+        if not self.checked or left.type != ir_i64:
+            return getattr(self.builder, op)(left, right)
+        result = getattr(self.builder, f's{op}_with_overflow')(left, right)
+        self.guard(self.builder.not_(self.builder.extract_value(result, 1)), ERROR_INT_OVERFLOW)
+        return self.builder.extract_value(result, 0)
+
     def visit_Prim(self, node):
         if node.fn == 'shape#':
             if node.type == object_t:
@@ -860,7 +869,9 @@ class LLVMCodeGen:
             name = f'inplace:{node.fn}' if node.inplace else node.fn
             return self._object_call(name, object_pointer, [self._boxed_value(arg) for arg in node.args])
         if node.fn == 'neg#':
-            value = self.visit(node.args[0]); return self.builder.fneg(value) if is_float(node.type) else self.builder.neg(value)
+            value = self.visit(node.args[0])
+            return (self.builder.fneg(value) if is_float(node.type)
+                    else self._integer_op('sub', ir.Constant(value.type, 0), value))
         if node.fn == 'pos#': return self.visit(node.args[0])
         if node.fn == 'add#' and is_string(node.type):
             return self._checked_runtime_call(
@@ -874,9 +885,11 @@ class LLVMCodeGen:
                 'repeat', string_type(), [string_type(), ir_i64], [value, count])
         left = self.cast(self.visit(node.args[0]), node.args[0].type, node.operand_type)
         right = self.cast(self.visit(node.args[1]), node.args[1].type, node.operand_type)
-        if node.fn == 'add#': return self.builder.fadd(left, right) if is_float(node.type) else self.builder.add(left, right)
-        if node.fn == 'sub#': return self.builder.fsub(left, right) if is_float(node.type) else self.builder.sub(left, right)
-        if node.fn == 'mult#': return self.builder.fmul(left, right) if is_float(node.type) else self.builder.mul(left, right)
+        if node.fn in ('add#', 'sub#', 'mult#'):
+            op = {'add#': 'add', 'sub#': 'sub', 'mult#': 'mul'}[node.fn]
+            if is_float(node.type):
+                return getattr(self.builder, 'f' + op)(left, right)
+            return self._integer_op(op, left, right)
         if node.fn == 'div#':
             self.guard_nonzero(right, node.operand_type, ERROR_DIVISION_BY_ZERO)
             return self.builder.fdiv(self.cast(left, node.operand_type, node.type), self.cast(right, node.operand_type, node.type))
@@ -901,6 +914,10 @@ class LLVMCodeGen:
         return self.module.globals.get(name) or ir.Function(self.module, ir.FunctionType(to_lltype(ty), [to_lltype(ty)]), name)
 
     def _integer_floor_div(self, left, right):
+        if self.checked and left.type == ir_i64:
+            overflow = self.builder.and_(self.builder.icmp_signed('==', left, self.const(-(1 << 63))),
+                                         self.builder.icmp_signed('==', right, self.const(-1)))
+            self.guard(self.builder.not_(overflow), ERROR_INT_OVERFLOW)
         quotient, remainder = self._truncating_divmod(left, right)
         has_remainder = self.builder.icmp_signed('!=', remainder, ir.Constant(left.type, 0))
         different_sign = self.builder.icmp_signed('<', self.builder.xor(left, right), ir.Constant(left.type, 0))
@@ -1002,9 +1019,9 @@ class LLVMCodeGen:
         if exponent is None: raise CodegenError('integer power requires a constant exponent', node)
         result = ir.Constant(to_lltype(node.type), 1); base = left
         while exponent:
-            if exponent & 1: result = self.builder.mul(result, base)
+            if exponent & 1: result = self._integer_op('mul', result, base)
             exponent >>= 1
-            if exponent: base = self.builder.mul(base, base)
+            if exponent: base = self._integer_op('mul', base, base)
         return result
 
     def visit_If(self, node):
@@ -1195,7 +1212,7 @@ class LLVMCodeGen:
                 fn = self.module.globals.get(name) or ir.Function(self.module, ir.FunctionType(value.type, [value.type]), name)
                 return self.builder.call(fn, [value])
             negative = self.builder.icmp_signed('<', value, ir.Constant(value.type, 0))
-            return self.builder.select(negative, self.builder.neg(value), value)
+            return self.builder.select(negative, self._integer_op('sub', ir.Constant(value.type, 0), value), value)
         if node.fn.id == 'ord':
             result = self._runtime_call('ord', ir_i64, [string_type(), ir.PointerType(ir_i32)],
                                         [args[0], self.error_ptr])

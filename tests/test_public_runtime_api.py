@@ -41,7 +41,7 @@ def test_unsupported_default_is_rejected():
         return 0
 
     with pytest.raises(CompileError, match='unsupported default value.*value'):
-        jit(invalid)
+        jit(invalid, fallback=False)
 
 
 def test_specialize_compiles_without_executing_and_exposes_readonly_metadata():

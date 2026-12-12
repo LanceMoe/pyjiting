@@ -13,7 +13,7 @@ GLOBAL_SCALE = 2.5
 GLOBAL_LABEL = 'captured'
 
 
-@jit
+@jit(fallback=False)
 def captured_globals(value):
     return value * GLOBAL_SCALE
 
@@ -48,12 +48,12 @@ def constants():
     return math.pi + math.e + math.tau
 
 
-@jit
+@jit(fallback=False)
 def array_sum_builtin(values):
     return sum(values)
 
 
-@jit
+@jit(fallback=False)
 def array_any_all(values):
     return any(values) + all(values) * 2
 
@@ -80,7 +80,7 @@ def test_global_and_closure_constants_are_captured_at_decoration_time():
 
     factor = np.float32(1.25)
 
-    @jit
+    @jit(fallback=False)
     def closure(value):
         return value * factor
 
@@ -154,7 +154,7 @@ def test_multidimensional_reductions_follow_numpy_layouts(dtype):
 
 
 def test_numeric_intrinsics_reject_invalid_inputs():
-    @jit
+    @jit(fallback=False)
     def invalid_math(value: str):
         return math.sin(value)  # pyright: ignore[reportArgumentType]
 
@@ -175,6 +175,6 @@ def test_math_intrinsics_verify_from_source_and_large_constants_are_rejected():
     ''', [double64_t])
 
     with pytest.raises(CompileError, match='outside the supported Int64 range'):
-        @jit
+        @jit(fallback=False)
         def too_large():
             return 1267650600228229401496703205376

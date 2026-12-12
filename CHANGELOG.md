@@ -2,6 +2,12 @@
 
 All notable changes to Pyjiting are documented in this file.
 
+## 1.0.0
+
+- Use guarded, speed-first native execution for ordinary @jit functions. Automatically run the original function on unsupported inputs and compilation failures, preserve existing wrappers, read live globals and honor Python array builtins.
+- Check Int64 operations in scalar kernels. Only pure numeric trials without callbacks or writable inputs can restart on overflow. Keep strict native semantics with fallback=False or the source API.
+- Retain explicit fallback warnings with fallback=True and Python arithmetic with mode="python". Context violations and resource limits are never fallback reasons.
+
 ## 0.18.0
 
 - Dispose of the owning MCJIT engine and retained modules on context close. Add cache_max_bytes for best-effort eviction of old Pyjiting disk entries.

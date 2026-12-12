@@ -141,7 +141,7 @@ def test_control_flow_and_bool_semantics():
 
 
 def test_range_zero_step_is_rejected():
-    @jit
+    @jit(fallback=False)
     def invalid():
         for value in range(3, 0, 0):
             return value

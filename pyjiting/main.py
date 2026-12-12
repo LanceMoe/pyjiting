@@ -22,10 +22,10 @@ from llvmlite import ir
 
 from .codegen import LLVMCodeGen
 from .disk_cache import DiskCache
-from .errors import (CodegenError, CompileError, FallbackWarning, InferError, RuntimeClosedError,
+from .errors import (CodegenError, CompileError, ContextMismatchError, FallbackWarning, InferError, RuntimeClosedError,
                      RuntimeResourceError, SpecializationLimitError)
 from .infer import TypeInferencer
-from .ll_types import mangler, wrap_module
+from .ll_types import NativeOverflow, mangler, wrap_module
 from .list_runtime import numeric_list_candidates, pack_numeric_lists
 from .parser import ASTVisitor
 from .registry import (callback_count, callback_stats as registered_callback_stats,
@@ -367,7 +367,7 @@ def compile_specialization(tree, arg_types):
             callee_tree = getattr(candidate, '__pyjiting_tree__', None)
             if callee_tree is None: return None, None
             if getattr(callee_tree, 'runtime_state', default_runtime) is not state:
-                raise InferError('JIT functions from different runtime contexts cannot call each other', tree)
+                raise ContextMismatchError('JIT functions from different runtime contexts cannot call each other', tree)
             if (callee_tree.python_features or callee_tree.mode == 'python' or
                     getattr(callee_tree, 'direct_positional_count', None) != len(call_arg_types)):
                 return None, candidate
@@ -383,7 +383,7 @@ def compile_specialization(tree, arg_types):
             if registered is None:
                 return None, None
             if getattr(registered[0], '__pyjiting_context__', state) is not state:
-                raise InferError('callbacks from different runtime contexts cannot be linked', tree)
+                raise ContextMismatchError('callbacks from different runtime contexts cannot be linked', tree)
             return registered[1], registration_id(registered[0])
 
         function_type = typeinfer(specialized, arg_types, jit_resolver=resolve_jit,
@@ -414,6 +414,14 @@ def compile_specialization(tree, arg_types):
             state.engine.add_module(binding_module)
             state.engine.finalize_object()
             wrapper = wrap_module(arg_types, llfunc, state.engine, function_type.return_type)
+            # Only a pure numeric trial can be discarded on overflow. No
+            # callbacks, external calls, or user-owned writable array storage.
+            wrapper.retry_overflow = (
+                generator.checked and not generator.python_operations
+                and 'inttoptr' not in unoptimized_ir
+                and all(not f.is_declaration or f.name.startswith('llvm.') for f in module.functions)
+                and all(ty in (int64_t, bool_t, double64_t)
+                        or getattr(ty, 'ndim', 1) is None for ty in arg_types))
             if cache and path is not None:
                 data = getattr(binding_module, 'compiled_object', None)
                 if getattr(binding_module, 'cache_hit', False):
@@ -569,13 +577,12 @@ def _wrapper_for_tree(tree, fn, fallback=False, max_specializations=DEFAULT_MAX_
             frontend_error = getattr(tree, 'frontend_error', None)
             if frontend_error:
                 warn_fallback(frontend_error)
-            result = fn(*args, **kwargs)
             with state.cache_lock:
                 if frontend_error:
                     tree.fallback_calls += 1
                 else:
                     tree.python_calls += 1
-            return result
+            return fn(*args, **kwargs)
         normalized = normalize_args(args, kwargs)
         # A one-entry cache avoids repeating type inference and guard setup
         # for ordinary scalar calls. Keep the dispatcher cache authoritative.
@@ -604,24 +611,33 @@ def _wrapper_for_tree(tree, fn, fallback=False, max_specializations=DEFAULT_MAX_
                     raise
                 raise InferError(str(error)) from error
         except CompileError as error:
-            if isinstance(error, SpecializationLimitError):
+            if isinstance(error, (SpecializationLimitError, ContextMismatchError)):
                 raise
             if not fallback:
                 raise
             warn_fallback(error)
-            result = fn(*args, **kwargs)
             with state.cache_lock:
                 tree.fallback_calls += 1
-            return result
+        if compiled is None:
+            return fn(*args, **kwargs)
         started = perf_counter_ns()
-        result = compiled(*normalized)
-        elapsed = perf_counter_ns() - started
-        with state.cache_lock:
-            if state.function_cache.get(key) is compiled:
-                metrics = state.specialization_metrics[key]
-                metrics['calls'] += 1
-                metrics['execution_time_ns'] += elapsed
-        return result
+        try:
+            result = compiled(*normalized)
+        except NativeOverflow as error:
+            if not getattr(compiled, 'retry_overflow', False):
+                raise
+            with state.cache_lock:
+                tree.last_fallback = str(error)
+                tree.fallback_calls += 1
+        else:
+            elapsed = perf_counter_ns() - started
+            with state.cache_lock:
+                if state.function_cache.get(key) is compiled:
+                    metrics = state.specialization_metrics[key]
+                    metrics['calls'] += 1
+                    metrics['execution_time_ns'] += elapsed
+            return result
+        return fn(*args, **kwargs)
 
     functools.update_wrapper(wrapper, fn)
     wrapper.__signature__ = signature
@@ -645,7 +661,7 @@ def _wrapper_for_tree(tree, fn, fallback=False, max_specializations=DEFAULT_MAX_
     return _protect_context(state, wrapper)
 
 
-def _jit_with_state(state, fn: Any = None, *, mode: str = 'native', fallback: bool = False,
+def _jit_with_state(state, fn: Any = None, *, mode: str = 'native', fallback: bool | None = None,
                     max_specializations: int | None = DEFAULT_MAX_SPECIALIZATIONS,
                     fallback_warning: str = 'once') -> Any:
     state.ensure_open()
@@ -658,9 +674,15 @@ def _jit_with_state(state, fn: Any = None, *, mode: str = 'native', fallback: bo
             fallback_warning=fallback_warning)
     if isinstance(fn, str):
         return _jit_from_source_with_state(state, fn, mode=mode, max_specializations=max_specializations,
-                                           fallback=fallback, fallback_warning=fallback_warning)
+                                           fallback=bool(fallback), fallback_warning=fallback_warning)
+    automatic = fallback is None
+    if automatic:
+        fallback, fallback_warning = True, 'ignore'
     try:
-        tree = ASTVisitor(mode)(fn)
+        if automatic and hasattr(fn, '__wrapped__'):
+            raise CompileError('preserving the existing function wrapper')
+        tree = ASTVisitor(mode, guarded=automatic)(fn)
+        tree.guarded = automatic and mode == 'native'
     except CompileError as error:
         if not fallback and mode == 'native':
             raise
@@ -681,11 +703,12 @@ def _jit_with_state(state, fn: Any = None, *, mode: str = 'native', fallback: bo
             state.ensure_open()
             warned = emit_fallback_warning(
                 fallback_warning if fallback else 'ignore', warned, fn.__qualname__, fallback_error, stacklevel=2)
-            result = fn(*args, **kwargs)
             with state.cache_lock:
                 tree.fallback_calls += 1
-            return result
+            return fn(*args, **kwargs)
 
+        if inspect.iscoroutinefunction(fn):
+            inspect.markcoroutinefunction(fallback_wrapper)
         setattr(fallback_wrapper, '__pyjiting_tree__', tree)
         return _protect_context(state, fallback_wrapper)
     identity = '\0'.join((fn.__module__ or '', fn.__qualname__, fn.__code__.co_filename,
@@ -697,24 +720,24 @@ def _jit_with_state(state, fn: Any = None, *, mode: str = 'native', fallback: bo
 
 
 @overload
-def jit(fn: Callable[P, R], *, mode: str = 'native', fallback: bool = False,
+def jit(fn: Callable[P, R], *, mode: str = 'native', fallback: bool | None = None,
         max_specializations: int | None = DEFAULT_MAX_SPECIALIZATIONS,
         fallback_warning: str = 'once') -> Callable[P, R]: ...
 
 
 @overload
-def jit(fn: None = None, *, mode: str = 'native', fallback: bool = False,
+def jit(fn: None = None, *, mode: str = 'native', fallback: bool | None = None,
         max_specializations: int | None = DEFAULT_MAX_SPECIALIZATIONS, fallback_warning: str = 'once'
         ) -> Callable[[Callable[P, R]], Callable[P, R]]: ...
 
 
 @overload
-def jit(fn: str, *, mode: str = 'native', fallback: bool = False,
+def jit(fn: str, *, mode: str = 'native', fallback: bool | None = None,
         max_specializations: int | None = DEFAULT_MAX_SPECIALIZATIONS,
         fallback_warning: str = 'once') -> Any: ...
 
 
-def jit(fn: Any = None, *, mode: str = 'native', fallback: bool = False,
+def jit(fn: Any = None, *, mode: str = 'native', fallback: bool | None = None,
         max_specializations: int | None = DEFAULT_MAX_SPECIALIZATIONS,
         fallback_warning: str = 'once') -> Any:
     return _jit_with_state(default_runtime, fn, mode=mode, fallback=fallback,
@@ -906,7 +929,7 @@ class JITContext:
             max_specializations=max_specializations, max_modules=max_modules, cache_dir=cache_dir,
             cache_max_bytes=cache_max_bytes)
 
-    def jit(self, fn=None, *, mode: str = 'native', fallback: bool = False,
+    def jit(self, fn=None, *, mode: str = 'native', fallback: bool | None = None,
             max_specializations: int | None = DEFAULT_MAX_SPECIALIZATIONS,
             fallback_warning: str = 'once'):
         return _jit_with_state(self._state, fn, mode=mode, fallback=fallback,

@@ -134,7 +134,8 @@ def is_dynamic_array_annotation(annotation):
 
 
 class ASTVisitor(ast.NodeVisitor):
-    def __init__(self, mode='native', *, allow_fallback=False):
+    def __init__(self, mode='native', *, allow_fallback=False, guarded=False):
+        self.guarded = guarded
         self.python_mode = mode == 'python'
         self.allow_fallback = allow_fallback or self.python_mode
 
@@ -152,7 +153,7 @@ class ASTVisitor(ast.NodeVisitor):
         if isinstance(source, (types.FunctionType, types.LambdaType, types.ModuleType)):
             if isinstance(source, (types.FunctionType, types.LambdaType)):
                 try:
-                    self._evaluated_annotations = inspect.get_annotations(source, eval_str=True)
+                    self._evaluated_annotations = inspect.get_annotations(source, eval_str=not self.guarded)
                 except (NameError, TypeError, ValueError):
                     # The source AST remains useful when a forward reference cannot
                     # be resolved in the function's defining module.
@@ -437,7 +438,7 @@ class ASTVisitor(ast.NodeVisitor):
         if node.id in self._comp_locals:
             return core.Var(self._comp_locals[node.id], source=node)
         if isinstance(node.ctx, ast.Load) and node.id not in self._local_names and node.id in self._constants:
-            if self.python_mode or isinstance(self._constants[node.id], (list, dict, set, bytearray, np.ndarray)):
+            if self.guarded or self.python_mode or isinstance(self._constants[node.id], (list, dict, set, bytearray, np.ndarray)):
                 return core.Global(node.id, node)
             if any(self._constants[node.id] is kind for kind in _TYPE_NAMES.values()):
                 return core.LitObject(self._constants[node.id], node)

@@ -24,6 +24,11 @@ ERROR_MATH_DOMAIN = 8
 ERROR_MATH_RANGE = 9
 ERROR_ARRAY_READONLY = 10
 ERROR_PYTHON_CALLBACK = 11
+ERROR_INT_OVERFLOW = 12
+
+
+class NativeOverflow(OverflowError):
+    """A checked integer operation exceeded the native specialization."""
 
 ARRAY_WRITEABLE = 1 << 0
 ARRAY_ALIGNED = 1 << 1
@@ -179,6 +184,7 @@ def dispatcher(fn, user_arg_count, return_type=None):
             if error.value == ERROR_CHR_RANGE: raise ValueError('chr() arg not in range(0x110000)')
             if error.value == ERROR_MATH_DOMAIN: raise ValueError('math domain error')
             if error.value == ERROR_MATH_RANGE: raise OverflowError('math range error')
+            if error.value == ERROR_INT_OVERFLOW: raise NativeOverflow('integer result exceeds native range')
             if error.value == ERROR_ARRAY_READONLY: raise ValueError('assignment destination is read-only')
             if error.value == ERROR_PYTHON_CALLBACK:
                 pending = take_pending_exception()

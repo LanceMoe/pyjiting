@@ -30,7 +30,7 @@ def modular_sum_python(limit):
     return total
 
 
-@jit
+@jit(fallback=False)
 def strided_sum(values):
     return sum(values)
 

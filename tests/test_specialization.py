@@ -44,7 +44,7 @@ def test_same_named_functions_from_different_scopes_do_not_share_machine_code():
 
 
 def closure_factory(offset):
-    @jit
+    @jit(fallback=False)
     def add_offset(value):
         return value + offset
     return add_offset

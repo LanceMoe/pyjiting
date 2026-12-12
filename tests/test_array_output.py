@@ -4,7 +4,7 @@ import pytest
 from pyjiting import jit
 
 
-@jit
+@jit(fallback=False)
 def scale_into(values, output, factor):
     if len(values) != len(output):
         return -1

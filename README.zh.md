@@ -2,7 +2,13 @@
 
 # Pyjiting
 
-`@jit` 默认采用速度优先的 `mode="native"`，使用定宽整数并捕获全局标量。`@jit(mode="python")` 优先保留 Python 对象运算、任意精度整数和全局变量的当前值。可编译的控制流仍使用 LLVM，无法编译时执行原函数。`jit_from_source` 和 `JITContext` 的入口支持相同的模式。可用 `runtime_stats(fn)` 查看模式、执行后端和回退次数。
+普通 Python 函数直接加 `@jit` 即可。默认使用速度优先的 `mode="native"`，无法取得源码、编译失败或参数不支持时自动执行原函数。全局标量和闭包变量读取当前值，数组上的内置 `sum`、`any` 和 `all` 保留 Python 语义。通过 `explain(fn)` 查看实际后端、原因、Python 操作和耗时。
+
+需要全程保持 Python 对象运算或任意精度整数时，用 `@jit(mode="python")`。默认装饰器检查有符号 64 位标量运算，纯数值计算发生溢出时可用 Python 重新求值。已执行回调或写入的函数不会重跑。无法安全重算时可能抛出 `OverflowError`。NumPy 原生运算仍有定宽和标量类型提升的限制。
+
+**从 0.x 迁移**。`@jit(fallback=False)` 保留严格原生行为，包括冻结常量、整数回绕和数组全量归约。`fallback=True` 保留这些原生语义并允许带警告的回退。源码字符串和 `jit_from_source` 默认仍使用严格模式。
+
+`precompile(fn, (1,), (1.0,))` 批量预编译参数签名。`parallel_map(fn, inputs, workers=4)` 并行处理独立输入，按输入顺序返回结果，副作用可能交错。`JITContext(cache_dir=path, cache_max_bytes=100_000_000)` 在写入时控制磁盘用量，关闭后释放代码内存。`explain(fn)['average_execution_ns']` 统计已编译调用成功执行的平均耗时，包含参数转换，不含编译和分发查询。`vectorized` 表示优化后的 IR 包含向量类型，实际加速需通过基准测试确认。
 
 Pyjiting 是一个实验性的 Python JIT 编译器，也是我的本科毕业论文成果。本项目旨在基于 LLVM 后端（通过 [llvmlite](https://llvmlite.readthedocs.io/)），实现一个轻量、小巧的通用 Python JIT 编译器。
 
@@ -63,16 +69,16 @@ Pyjiting 在函数首次被调用时将其 JIT 编译为原生机器码。被 `@
 | 列表 | 混合及嵌套元素、字面量、推导式、`list()`、索引与切片读写删除、迭代、标准方法及参数与返回值的对象身份 | `tests/test_list.py` |
 | 集合 | `set` 和 `frozenset`、字面量与推导式、迭代、集合运算、比较及标准方法 | `tests/test_set.py` |
 | 字典 | 支持 `**` 展开的字面量、推导式、`dict()`、键访问和更新、实时视图、合并运算和标准方法 | `tests/test_dict.py` |
-| 数组 | 十种原生 dtype；安全索引、多维 Strided 读写、按行迭代及多维全量 `sum`/`any`/`all` 标量归约 | `tests/test_array.py`、`tests/test_extensions.py`、`tests/test_numeric_phase3.py` |
+| 数组 | 十一种原生 dtype；安全索引、多维 Strided 读写、按行迭代及多维全量 `sum`/`any`/`all` 标量归约 | `tests/test_array.py`、`tests/test_extensions.py`、`tests/test_numeric_phase3.py` |
 | Python 语法 | f-string、关键字和可变参数调用，以及通过 CPython 执行的生成器、异常处理、上下文管理、类模式、异步函数和闭包 | `tests/test_python_syntax.py` |
 | 内建函数 | 通过 Python 运行时支持 `round`、`pow`、`min`/`max`、`sorted`、`map`、`filter`、`zip` 等，并保留原生数值和字符串内建操作 | `tests/test_python_builtins.py`、`tests/test_numeric_phase3.py` |
-| 常量 | 在应用 `@jit` 时捕获不可变的标量/字符串全局及闭包值 | `tests/test_numeric_phase3.py` |
+| 常量 | 在应用 `@jit(fallback=False)` 时捕获不可变的标量/字符串全局及闭包值 | `tests/test_numeric_phase3.py` |
 | 注解与回调 | 标量/字符串注解、`np.ndarray` dtype 惰性特化、带注解的 `@reg` 回调 | `tests/test_parser.py`、`tests/test_reg_callback.py`、`tests/test_extensions.py` |
 | 验证机制 | 解析器源码位置映射、推导规则校验、LLVM 生成模块合法性验证 | `tests/test_parser.py`、`tests/test_codegen.py` |
 
 ### Python 类型与容器
 
-只读循环中的普通同类型 `int` 或 `float` 列表可打包为连续缓冲区，分别按 Int64 和 Double 运算。整数运算按定宽回绕。每次调用都检查并复制输入，适合计算量较大的循环。简单的数值列表推导式可一次性生成 Python 列表。空列表、混合元素、别名和可变操作保留对象路径。
+只读循环中的普通同类型 `int` 或 `float` 列表可打包为连续缓冲区，分别按 Int64 和 Double 运算。严格模式的整数运算按定宽回绕。每次调用都检查并复制输入，适合计算量较大的循环。简单的数值列表推导式可一次性生成 Python 列表。空列表、混合元素、别名和可变操作保留对象路径。
 
 列表支持混合类型、嵌套列表和 `None` 元素，也支持负下标、切片、元素和切片的赋值与删除、星号及嵌套解包、迭代、成员判断、比较、拼接、重复及所有标准列表方法，包括 `sort(key=..., reverse=...)`。列表作为实参或返回值时保留对象身份。同一个列表的别名能看到原地修改，切片和 `copy()` 都是浅拷贝。`list[T]` 注解只声明是列表，运行时不检查每个元素的类型。函数的控制流由 LLVM 编译，列表操作由 Python 运行时执行。
 
@@ -80,18 +86,18 @@ Pyjiting 在函数首次被调用时将其 JIT 编译为原生机器码。被 `@
 
 JIT 可接收和返回 `complex`、`bytes`、`bytearray`、`memoryview`、`range`、`slice` 和 `None`。复数运算、二进制序列方法、缓冲区视图和范围与切片操作沿用 Python 语义。可变缓冲区及视图保留对象身份，通过可写视图修改会反映到原缓冲区。`split()`、`encode()`、`format()` 等没有原生实现的字符串方法由 Python 执行。
 
-`int | None`、`Optional[int]` 和 `object` 等注解在运行时使用 Python 对象，联合类型注解不逐一验证成员类型。布尔返回值（包括固定元组里的布尔值）保留 `bool` 类型。原生 `int` 使用有符号 64 位整数，运算溢出会回绕。显式标注 `object` 的参数使用 Python 算术。原生读取支持 bool、int8/16/32/64、uint8/16/32 和 float32/64。其他 dtype、部分索引、行视图和窄整数写入由 NumPy 处理。Python 模式保留内建归约函数语义。返回数组或包含数组的元组时保留 Python 数组对象。
+`int | None`、`Optional[int]` 和 `object` 等注解在运行时使用 Python 对象，联合类型注解不逐一验证成员类型。布尔返回值（包括固定元组里的布尔值）保留 `bool` 类型。严格原生模式的 `int` 使用有符号 64 位整数，运算溢出会回绕。显式标注 `object` 的参数使用 Python 算术。原生读取支持 bool、int8/16/32/64、uint8/16/32/64 和 float32/64。其他 dtype、部分索引、行视图和窄整数写入由 NumPy 处理。Python 模式保留内建归约函数语义。返回数组或包含数组的元组时保留 Python 数组对象。
 
 ### 数值与数组语义
 
-Pyjiting 采用定宽的 Int32/Int64，而非 Python 原生的任意精度大整数。标量混合运算遵循确定性的类型提升规则：`int32` 按需提升为 `int64`；`float32` 与 `int64` 或 `float64` 混合时提升为 `float64`；`/` 除法始终返回浮点数。赋值操作仅允许安全的类型拓宽，将 Python `int` 写入 int32 数组时由 NumPy 检查范围。
+在严格原生模式下，Pyjiting 采用定宽的 Int32/Int64，而非 Python 原生的任意精度大整数。标量混合运算遵循确定性的类型提升规则：`int32` 按需提升为 `int64`；`float32` 与 `int64` 或 `float64` 混合时提升为 `float64`；`/` 除法始终返回浮点数。赋值操作仅允许安全的类型拓宽，将 Python `int` 写入 int32 数组时由 NumPy 检查范围。
 
-整数运算严格遵循二进制补码的定宽语义。特别地，最小有符号负数除以 `-1` 时不会自动提升精度，而是直接发生溢出并保留为最小有符号负数。
+在严格原生模式下，整数运算严格遵循二进制补码的定宽语义。特别地，最小有符号负数除以 `-1` 时不会自动提升精度，而是直接发生溢出并保留为最小有符号负数。
 
 数组描述符保存 `data`、`ndim`、`shape`、以字节表示的 `strides`、`itemsize`、NumPy flags 和原数组的引用。`list(array)` 保留 NumPy 的迭代行为，`[array]` 保留数组的对象身份。元素和 shape 索引支持负数并进行边界检查，支持转置、切片、负 stride、字节 stride 以及未对齐 view；读写使用对齐安全的访问。向只读数组实际写入会抛出 `ValueError("assignment destination is read-only")`；越界抛出 `IndexError`，部分索引返回 NumPy 视图。数组创建、切片、广播、矩阵乘法和 ufunc 由 NumPy 批量执行，视图保留共享存储。示例见 `examples/example_numpy_pipeline.py`。
-任意维度 Strided 数组支持原生全量 `sum`、`any` 和 `all`；int32/float32 求和提升为 int64/float64，空数组身份值与 Python 一致。通过 `np.sum(x, axis=...)` 或 `x.sum(axis=...)` 等调用 NumPy 按轴归约，支持负轴和 `keepdims`。
+在严格原生模式下，任意维度 Strided 数组支持原生全量 `sum`、`any` 和 `all`；int32/float32 求和提升为 int64/float64，空数组身份值与 Python 一致。通过 `np.sum(x, axis=...)` 或 `x.sum(axis=...)` 等调用 NumPy 按轴归约，支持负轴和 `keepdims`。
 
-不可变的数值/字符串全局与闭包值会在应用 `@jit` 时冻结为 Core 字面量。原生 `math` 支持 `sin`、`cos`、`sqrt`、`exp`、`log`、`log2`、`log10`、浮点分类及常量；domain/range 异常沿 JIT 错误 ABI 传播。
+不可变的数值/字符串全局与闭包值会在应用 `@jit(fallback=False)` 时冻结为 Core 字面量。原生 `math` 支持 `sin`、`cos`、`sqrt`、`exp`、`log`、`log2`、`log10`、浮点分类及常量；domain/range 异常沿 JIT 错误 ABI 传播。
 
 字符串采用带长度的 UTF-32 ABI，可正确处理 Unicode 码点和内嵌 NUL。临时值与返回值由单次调用 arena 管理。切片支持省略、正数、负数和动态非零步长；成员判断、Unicode 大小写转换、去空白、替换、字符谓词及 `ord`/`chr` 在静态子集内遵循 Python 语义。
 

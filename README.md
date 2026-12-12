@@ -2,7 +2,13 @@
 
 # Pyjiting
 
-`@jit` defaults to `mode="native"` for speed, with fixed-width arithmetic and frozen scalar globals. Use `@jit(mode="python")` for Python object arithmetic, arbitrary-size integers and live globals. This mode uses LLVM control flow where supported and otherwise runs the original function. `jit_from_source` and `JITContext` accept the same modes. Check `runtime_stats(fn)` for the mode, backend and fallback counts.
+`@jit` tries native compilation first. When a Python function or its arguments cannot be compiled, the decorator calls the original function automatically. Ordinary scalar globals and closure cells stay live. Builtin `sum`, `any` and `all` keep their Python behavior on NumPy arrays. Check `explain(fn)` for the backend, reasons, generated Python operations and timings.
+
+Use `@jit(mode="python")` for Python object arithmetic, especially when exact integer precision is required throughout. The default checks signed 64-bit scalar arithmetic and can discard an overflowing pure numeric computation. Calls with callbacks or writes are never retried after execution. Native NumPy arithmetic still has fixed widths and may promote scalar types. Some compiled operations can raise `OverflowError` when a safe retry is impossible.
+
+**Migration from 0.x**. `@jit(fallback=False)` requests the previous strict native behavior, including frozen constants, wrapping integers and whole-array reductions. `fallback=True` retains those native choices with explicit fallback warnings. Source strings and `jit_from_source` keep the strict default.
+
+`precompile(fn, (1,), (1.0,))` prepares signatures without running the function. `parallel_map(fn, inputs, workers=4)` runs independent calls in input order for results. Side effects can interleave. `JITContext(cache_dir=path, cache_max_bytes=100_000_000)` limits disk usage on writes and releases code memory when closed. `explain(fn)['average_execution_ns']` measures successful compiled calls including argument conversion, excluding compilation and dispatch lookup. `vectorized` reports vector types in optimized IR, not measured hardware speedup.
 
 Read-only loops over homogeneous plain `int` or `float` lists can use packed
 Int64 (wrapping) or Double buffers. Each call checks and copies its inputs.
@@ -66,10 +72,10 @@ Pyjiting compiles a function to native code when it is first called. A function 
 | Lists | Mixed and nested elements, literals, comprehensions, `list()`, indexing and slice mutation, iteration, standard methods and argument/return identity | `tests/test_list.py` |
 | Sets | `set` and `frozenset`, displays and comprehensions, iteration, algebra, comparisons, and standard methods | `tests/test_set.py` |
 | Dictionaries | Displays with `**`, comprehensions, `dict()`, key access and updates, live views, merge operators, and standard methods | `tests/test_dict.py` |
-| Arrays | Ten native ndarray dtypes; checked indexing, strided multidimensional access, row iteration, and multidimensional scalar `sum`/`any`/`all` reductions | `tests/test_array.py`, `tests/test_extensions.py`, `tests/test_numeric_phase3.py` |
+| Arrays | Eleven native ndarray dtypes; checked indexing, strided multidimensional access, row iteration, and multidimensional scalar `sum`/`any`/`all` reductions | `tests/test_array.py`, `tests/test_extensions.py`, `tests/test_numeric_phase3.py` |
 | Python syntax | f-strings, keyword and variadic calls, and a CPython backend for generators, exception handling, context managers, class patterns, async functions and closures | `tests/test_python_syntax.py` |
 | Built-in functions | `round`, `pow`, `min`/`max`, `sorted`, `map`, `filter`, `zip` and more through the Python runtime, plus native numerical and string intrinsics | `tests/test_python_builtins.py`, `tests/test_numeric_phase3.py` |
-| Constants | Immutable scalar/string globals and closure values captured when `@jit` is applied | `tests/test_numeric_phase3.py` |
+| Constants | Immutable scalar/string globals and closure values captured when `@jit(fallback=False)` is applied | `tests/test_numeric_phase3.py` |
 | Annotations and callbacks | Scalar/string annotations, deferred `np.ndarray` dtype specialization, and persistent annotated `@reg` callbacks | `tests/test_parser.py`, `tests/test_reg_callback.py`, `tests/test_extensions.py` |
 | Validation | Parser source locations, inference rules and LLVM verification for generated modules | `tests/test_parser.py`, `tests/test_codegen.py` |
 
@@ -83,18 +89,18 @@ Dictionaries support displays with `**mapping`, comprehensions, and `dict()` fro
 
 The JIT accepts and returns `complex`, `bytes`, `bytearray`, `memoryview`, `range`, `slice` and `None`. Python handles complex arithmetic, binary sequence methods, buffer views, and range and slice operations. Mutable buffers and views retain their identity, so writes through a writable view reach the original buffer. String methods such as `split()`, `encode()` and `format()` also use the Python runtime when there is no native implementation.
 
-Annotations such as `int | None`, `Optional[int]`, and `object` use Python objects at runtime. Union annotations do not enforce the individual member types. Boolean results retain their `bool` type, including inside a fixed tuple. Native `int` arguments use signed 64-bit integers, and native integer arithmetic wraps on overflow. A value explicitly passed as `object` uses Python arithmetic. Native loads support bool, int8/16/32/64, uint8/16/32 and float32/64. NumPy handles other dtypes, partial indices, row views and narrow writes. Python mode keeps builtin reduction semantics. Returning an array preserves the Python owner, including inside tuples.
+Annotations such as `int | None`, `Optional[int]`, and `object` use Python objects at runtime. Union annotations do not enforce the individual member types. Boolean results retain their `bool` type, including inside a fixed tuple. Strict native `int` arguments use signed 64-bit integers, and native integer arithmetic wraps on overflow. A value explicitly passed as `object` uses Python arithmetic. Native loads support bool, int8/16/32/64, uint8/16/32/64 and float32/64. NumPy handles other dtypes, partial indices, row views and narrow writes. Python mode keeps builtin reduction semantics. Returning an array preserves the Python owner, including inside tuples.
 
 ### Numeric and array semantics
 
-pyjiting uses fixed-width Int32/Int64 values, not arbitrary-precision Python integers. Mixed scalar operations use deterministic promotion: int32 widens to int64 as needed, float32 widens to float64 when combined with int64 or float64, and `/` produces a floating result. NumPy checks the range when a Python integer is written to an int32 array.
+In strict native mode, pyjiting uses fixed-width Int32/Int64 values, not arbitrary-precision Python integers. Mixed scalar operations use deterministic promotion: int32 widens to int64 as needed, float32 widens to float64 when combined with int64 or float64, and `/` produces a floating result. NumPy checks the range when a Python integer is written to an int32 array.
 
-Integer arithmetic follows two's-complement fixed-width behavior. In particular, the minimum signed integer divided by -1 remains the minimum signed integer, rather than attempting arbitrary-precision promotion.
+In strict native mode, integer arithmetic follows two's-complement fixed-width behavior. In particular, the minimum signed integer divided by -1 remains the minimum signed integer, rather than attempting arbitrary-precision promotion.
 
 Array descriptors carry `data`, `ndim`, `shape`, byte `strides`, `itemsize`, NumPy flags, and a reference to the Python array. That reference preserves NumPy behavior in `list(array)` and preserves the array object in `[array]`. Element reads and writes support checked negative indices and multidimensional, transposed, sliced, negative-stride, byte-strided, and unaligned NumPy views. Loads and stores use alignment-safe accesses; an actual write to a read-only view raises `ValueError("assignment destination is read-only")`. Out-of-range element or shape indices raise `IndexError`. Partial indices return NumPy views. Array creation, slices, broadcasting, matrix multiplication and ufuncs call NumPy on the original objects. Views share storage. See `examples/example_numpy_pipeline.py`.
-Strided arrays of any rank support native whole-array `sum`, `any`, and `all`; int32/float32 sums widen to int64/float64 and empty identities match Python. Use `np.sum(x, axis=...)` or `x.sum(axis=...)` for NumPy reductions, including `keepdims` and negative axes.
+In strict native mode, strided arrays of any rank support native whole-array `sum`, `any`, and `all`; int32/float32 sums widen to int64/float64 and empty identities match Python. Use `np.sum(x, axis=...)` or `x.sum(axis=...)` for NumPy reductions, including `keepdims` and negative axes.
 
-Immutable numeric and string globals/nonlocals are frozen into Core literals when `@jit` is applied. Native `math` support includes `sin`, `cos`, `sqrt`, `exp`, `log`, `log2`, `log10`, floating classification, and the standard constants. Domain and range failures use the JIT error ABI.
+Immutable numeric and string globals/nonlocals are frozen into Core literals when `@jit(fallback=False)` is applied. Native `math` support includes `sin`, `cos`, `sqrt`, `exp`, `log`, `log2`, `log10`, floating classification, and the standard constants. Domain and range failures use the JIT error ABI.
 
 Strings use a length-delimited UTF-32 ABI, so Unicode code-point indexing and embedded NUL characters are preserved. Temporary and returned strings live in a per-dispatch arena. Slices support omitted, positive, negative and dynamic non-zero steps. Membership, Unicode case transforms, whitespace trimming, replacement, character predicates, `ord` and `chr` follow Python semantics within the typed subset.
 

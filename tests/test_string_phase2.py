@@ -101,7 +101,7 @@ def test_ord_chr_errors_use_python_exception_classes_and_propagate():
 
 
 def test_new_string_intrinsics_reject_invalid_static_types_and_arities():
-    @jit
+    @jit(fallback=False)
     def invalid_membership(value):
         return value in 3
 
