@@ -35,6 +35,7 @@ class TypeInferencer:
         self.reg_resolver = reg_resolver
         self.env, self.return_type, self.org_func_name = {}, None, None
         self.annotations = {}
+        self.accumulators = set()
 
     def visit(self, node):
         method = getattr(self, f'visit_{type(node).__name__}', None)
@@ -90,7 +91,10 @@ class TypeInferencer:
             self.arg_types = [arg.annotation for arg in node.args]
         if len(self.arg_types) != len(node.args): raise InferError('wrong number of arguments', node)
         for arg, actual in zip(node.args, self.arg_types):
-            ty = self._coerce(actual, arg.annotation, arg) if arg.annotation else actual
+            if arg.annotation == list_t and is_array(actual) and actual.a == list_t:
+                ty = actual
+            else:
+                ty = self._coerce(actual, arg.annotation, arg) if arg.annotation else actual
             arg.type, self.env[arg.id] = ty, ty
             if arg.annotation is not None:
                 self.annotations[arg.id] = arg.annotation
@@ -214,6 +218,10 @@ class TypeInferencer:
         if value_ty == void_t: raise InferError('cannot assign a Void value', node)
         if node.annotation is not None:
             self.annotations[node.ref] = node.annotation
+        if (node.ref in self.accumulators and node.ref not in self.annotations
+                and isinstance(node.value, core.Prim) and node.value.inplace
+                and expected == int64_t and value_ty == double64_t):
+            expected = double64_t
         node.type = self._assignment_type(node.ref, value_ty, expected, node)
         self.env[node.ref] = node.type
 
@@ -516,14 +524,19 @@ class TypeInferencer:
                 target = self._coerce(item_type, self.annotations[name], node.var) if name in self.annotations else item_type
                 self.env[name] = node.var.type = target
                 node.item_type = item_type
+            outer = self.accumulators
+            self.accumulators = set(entry)
             for stmt in node.body:
                 self._visit_statement(stmt)
-            promotions = {name for name, current in entry.items() if current != object_t
-                          and name in self.env and self._join(current, self.env[name]) == object_t}
+            self.accumulators = outer
+            promotions = {}
+            for name, current in entry.items():
+                joined = self._join(current, self.env[name])
+                if joined != current and joined in (object_t, double64_t):
+                    promotions[name] = joined
             if not promotions:
                 break
-            for name in promotions:
-                entry[name] = object_t
+            entry.update(promotions)
         # The loop may have zero iterations. Its else suite must not see
         # locals that only exist on a back edge.
         self.env = entry.copy()

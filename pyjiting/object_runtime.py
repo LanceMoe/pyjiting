@@ -7,6 +7,7 @@ from types import FunctionType
 from typing import Any
 
 from .errors import InferError
+from .list_runtime import buffer_address, finish_buffer, new_buffer
 from .intrinsics import OBJECT_BUILTINS, OBJECT_CLASS_METHODS, OBJECT_CONSTRUCTORS
 from .string_runtime import (ErrorPointer, StringPointer, _callback_failed, keep_alive,
                              make_string, to_python, validate_arrays)
@@ -172,6 +173,8 @@ _inplace_primitives = {
     'lshift#': operator.ilshift, 'rshift#': operator.irshift,
 }
 _operations = {
+    'new_buffer': new_buffer, 'buffer_address': buffer_address, 'finish_buffer': finish_buffer,
+    'list_literal': lambda *items: list(items),
     **OBJECT_CONSTRUCTORS, **OBJECT_CLASS_METHODS, **OBJECT_BUILTINS,
     **_primitives,
     **{f'inplace:{name}': function for name, function in _inplace_primitives.items()},

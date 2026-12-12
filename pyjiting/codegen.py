@@ -298,6 +298,9 @@ class LLVMCodeGen:
         return self._pack_positional(node.elements)
 
     def _pack_positional(self, elements):
+        if 0 < len(elements) <= 32 and not any(isinstance(e, core.Starred) for e in elements):
+            return self._object_call('list_literal', object_pointer,
+                                     [self._boxed_value(e) for e in elements])
         result = self._object_call('list', object_pointer, [])
         for item in elements:
             if isinstance(item, core.Starred):
@@ -371,8 +374,63 @@ class LLVMCodeGen:
         return pointer
 
     def visit_Comprehension(self, node):
+        loop = node.body[1]
+        if isinstance(node.body[0].value, core.LitList):
+            result = self._numeric_comprehension(loop)
+            if result is not None:
+                return result
         self.visit(node.body)
         return self.visit(node.result)
+
+    def _numeric_comprehension(self, loop):
+        """Write one scalar per iteration into a buffer and box the list once."""
+        statement = loop.body[0]
+        if not isinstance(statement, core.Expr) or not isinstance(statement.value, core.MethodCall):
+            return None
+        expression = statement.value.args[0]
+        if expression.type not in (int32_t, int64_t, float32_t, double64_t):
+            return None
+        b = self.builder
+        zero = self.const(0)
+        if isinstance(loop, core.Loop):
+            if core.integer_constant_value(loop.begin) != 0 or core.integer_constant_value(loop.step) != 1:
+                return None
+            end = self.cast(self.visit(loop.end), loop.end.type, int64_t)
+            length = b.select(b.icmp_signed('>', end, zero), end, zero)
+            metadata = None
+        elif (isinstance(loop, core.ForEach) and is_array(loop.iterable.type)
+              and isinstance(loop.iterable, core.Var) and loop.iterable.id in self.arrays):
+            metadata = self.arrays[loop.iterable.id]
+            self.guard(b.icmp_signed('==', metadata['ndim'], self.const(1)), ERROR_ARRAY_DIMENSION_MISMATCH)
+            length = b.load(metadata['shape'])
+        else:
+            return None
+        dtype = {int32_t: 'int32', int64_t: 'int64', float32_t: 'float32', double64_t: 'float64'}
+        buffer = self._object_call('new_buffer', object_pointer,
+                                   [length, self._literal_object(dtype[expression.type])])
+        address = self._object_call('buffer_address', ir_i64, [buffer])
+        data = b.inttoptr(address, ir.PointerType(to_lltype(expression.type)))
+        entry = b.block
+        test = self.new_block('list_fill')
+        body = self.new_block('list_item')
+        done = self.new_block('list_done')
+        b.branch(test)
+        self.set_block(test)
+        index = b.phi(ir_i64)
+        index.add_incoming(zero, entry)
+        b.cbranch(b.icmp_signed('<', index, length), body, done)
+        self.set_block(body)
+        item = index
+        if metadata is not None:
+            offset = b.mul(index, b.load(metadata['strides']))
+            item = b.load(self._array_element_address(metadata, offset), align=1)
+        self._store_local(loop.var.id, item, loop.item_type)
+        value = self.visit(expression)
+        b.store(value, b.gep(data, [index]))
+        index.add_incoming(b.add(index, self.const(1)), b.block)
+        b.branch(test)
+        self.set_block(done)
+        return self._object_call('finish_buffer', object_pointer, [buffer, length])
 
     def visit_Global(self, node):
         return self._object_call('load_global', object_pointer,

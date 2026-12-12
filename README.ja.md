@@ -2,6 +2,8 @@
 
 # Pyjiting
 
+同種の `int` または `float` のリストを読み取るループは、呼び出しごとに検査・コピーして Int64（固定幅）または Double の連続バッファで計算できます。単純な数値内包表記は一括でリスト化し、変更や別名を伴うリストは Python オブジェクトとして扱います。
+
 Pyjiting は、卒業論文（学士学位論文）の成果物として開発された実験的な Python 用 JIT コンパイラです。LLVM（[llvmlite](https://llvmlite.readthedocs.io/) 経由）をバックエンドとして採用し、軽量でコンパクトな汎用 Python JIT コンパイラの実装を目指しています。
 
 ```python

@@ -36,6 +36,19 @@ def strided_sum(values):
 
 
 @jit
+def list_loop(values):
+    total = 0
+    for value in values:
+        total += value
+    return total
+
+
+@jit
+def squares(n):
+    return [i*i for i in range(n)]
+
+
+@jit
 def native_string_index(value, index):
     return value[index]
 
@@ -90,6 +103,18 @@ def run(repeat):
     runtime_string_warm = measure(lambda: runtime_string_upper(text), repeat, text.upper())
     callback_delta = runtime_stats()['string_callbacks'].get('upper', 0) - callbacks_before
 
+    items = list(range(10_000))
+    list_cases = {}
+    for fn, argument in ((list_loop, items), (squares, len(items))):
+        original = getattr(fn, '__wrapped__')
+        reference = original(argument)
+        assert fn(argument) == reference
+        for name, operation in [('warm', fn), ('cpython', original)]:
+            sample = measure(lambda: operation(argument), repeat, reference)
+            if isinstance(reference, list):
+                sample['result'] = {'length': len(reference), 'last': reference[-1]}
+            list_cases[f'{fn.__name__}_{name}'] = sample
+
     cold_overhead = max(0, cold['median_ns'] - warm['median_ns'])
     warm_saving = python['median_ns'] - warm['median_ns']
     break_even = math.ceil(cold_overhead / warm_saving) if warm_saving > 0 else None
@@ -106,6 +131,7 @@ def run(repeat):
         'break_even_calls': {'scalar_vs_cpython': break_even},
         'runtime_callbacks': {'string_upper': callback_delta},
         'cases': {
+            **list_cases,
             'scalar_cold': cold,
             'scalar_warm': warm,
             'scalar_cpython': python,

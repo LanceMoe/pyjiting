@@ -24,6 +24,7 @@ from .errors import (CodegenError, CompileError, FallbackWarning, InferError, Ru
                      RuntimeResourceError, SpecializationLimitError)
 from .infer import TypeInferencer
 from .ll_types import mangler, wrap_module
+from .list_runtime import numeric_list_candidates, pack_numeric_lists
 from .parser import ASTVisitor
 from .registry import (callback_count, callback_stats as registered_callback_stats,
                        get as get_registered, register, unregister,
@@ -130,7 +131,7 @@ def arg_pytype(arg, annotation=None):
                      np.dtype(np.float32): float32_t,
                      np.dtype(np.float64): double64_t}
         try: return make_array_type(dtype_map[np.dtype(arg.dtype)])
-        except KeyError as error: raise TypeError(f'Unsupported ndarray dtype: {arg.dtype}') from error
+        except KeyError as error: raise _UnsupportedType(f'Unsupported ndarray dtype: {arg.dtype}') from error
     if isinstance(arg, (bool, np.bool_)): return bool_t
     if isinstance(arg, np.int32): return int32_t
     if isinstance(arg, np.int64): return int64_t
@@ -149,8 +150,17 @@ def typeinfer(tree, arg_types, registry=None, jit_resolver=None, reg_resolver=No
     return TypeInferencer(arg_types, registry or signatures(), jit_resolver, reg_resolver).visit(tree)
 
 
-def _argument_types(tree, args):
-    return [arg_pytype(value, parameter.annotation) for value, parameter in zip(args, tree.args)]
+def _prepare_call(tree, args):
+    types = [arg_pytype(value, parameter.annotation) for value, parameter in zip(args, tree.args)]
+    packed, native = pack_numeric_lists(tree.numeric_lists, args, types)
+    if native is not types:
+        try:
+            return compile_specialization(tree, native), packed, native
+        except (InferError, CodegenError):
+            # This is a speculative optimization. Typing can still require
+            # object semantics, e.g. a list element compared with None.
+            pass
+    return compile_specialization(tree, types), args, types
 
 
 def _fingerprint_value(value):
@@ -381,6 +391,7 @@ def _wrapper_for_tree(tree, fn, fallback=False, max_specializations=DEFAULT_MAX_
     python_features = tree.python_features
     tree.python_calls = 0
     tree.fallback_calls = 0
+    tree.numeric_lists = numeric_list_candidates(tree)
 
     def warn_fallback(error):
         nonlocal warned
@@ -397,6 +408,8 @@ def _wrapper_for_tree(tree, fn, fallback=False, max_specializations=DEFAULT_MAX_
                         f'unsupported default value for parameter {parameter.name!r}: {error}') from error
 
     def normalize_args(args, kwargs):
+        if not kwargs and len(args) == tree.direct_positional_count:
+            return args
         try:
             bound = signature.bind(*args, **kwargs)
         except TypeError:
@@ -418,12 +431,11 @@ def _wrapper_for_tree(tree, fn, fallback=False, max_specializations=DEFAULT_MAX_
         normalized = normalize_args(args, kwargs)
         try:
             try:
-                arg_types = _argument_types(tree, normalized)
-            except TypeError as error:
+                compiled, normalized, arg_types = _prepare_call(tree, normalized)
+            except _UnsupportedType as error:
                 if not fallback:
                     raise
                 raise InferError(str(error)) from error
-            compiled = compile_specialization(tree, arg_types)
         except CompileError as error:
             if isinstance(error, SpecializationLimitError):
                 raise
@@ -452,8 +464,7 @@ def _wrapper_for_tree(tree, fn, fallback=False, max_specializations=DEFAULT_MAX_
         if python_features:
             raise CompileError(f'{tree.fname} uses the CPython backend and has no LLVM specialization')
         normalized = normalize_args(args, kwargs)
-        arg_types = _argument_types(tree, normalized)
-        compile_specialization(tree, arg_types)
+        _, _, arg_types = _prepare_call(tree, normalized)
         key = specialization_key(tree, arg_types)
         with state.cache_lock:
             return MappingProxyType(dict(state.specialization_metrics[key]))
@@ -657,8 +668,7 @@ def get_llvm_ir(function, *sample_args, optimized=False, **sample_kwargs):
         raise TypeError('get_llvm_ir expects a @jit function')
     if tree.python_features:
         raise CompileError(f'{tree.fname} uses the CPython backend and has no LLVM IR')
-    arg_types = _argument_types(tree, function.__pyjiting_normalize_args__(sample_args, sample_kwargs))
-    compile_specialization(tree, arg_types)
+    _, _, arg_types = _prepare_call(tree, function.__pyjiting_normalize_args__(sample_args, sample_kwargs))
     key = specialization_key(tree, arg_types)
     state = getattr(tree, 'runtime_state', default_runtime)
     with state.cache_lock:

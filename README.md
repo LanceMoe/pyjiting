@@ -2,6 +2,11 @@
 
 # Pyjiting
 
+Read-only loops over homogeneous plain `int` or `float` lists can use packed
+Int64 (wrapping) or Double buffers. Each call checks and copies its inputs.
+Simple numeric comprehensions materialize their result in a single batch.
+Mixed, aliased and mutable lists retain Python object semantics.
+
 Pyjiting is an experimental Python JIT compiler, which is the product of my undergraduate thesis. The goal is to implement a light-weight miniature general-purpose Python JIT compiler, using LLVM (via [llvmlite](https://llvmlite.readthedocs.io/)) as the backend.
 
 ```python

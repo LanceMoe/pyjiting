@@ -2,6 +2,14 @@
 
 All notable changes to Pyjiting are documented in this file.
 
+## 0.5.0
+
+- Specialize read-only homogeneous Python int and float list loops on packed
+  buffers. Keep mixed, mutable, aliased and oversized integer inputs boxed.
+- Batch numeric comprehension output and small list displays to eliminate
+  per-element append calls and temporary bound methods.
+- Avoid signature binding on direct positional calls. Add list benchmarks.
+
 ## 0.4.0
 
 - Check ndarray metadata after Python calls, preserve assignment evaluation order,

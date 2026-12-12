@@ -144,7 +144,7 @@ def ftv(x) -> set:
 
 
 def is_array(ty: Union[GenericType, Any]) -> bool:
-    return isinstance(ty, GenericType) and ty.a == array_t
+    return isinstance(ty, GenericType) and ty.a in (array_t, list_t)
 
 
 def is_tuple(ty):
