@@ -48,12 +48,13 @@ def test_array_annotation_is_specialized_from_the_call():
     assert signature.return_type == float32_t
 
 
-def test_array_return_is_rejected_at_inference():
-    with pytest.raises(InferError, match='ndarray return values are not supported'):
-        infer_function('''
-            def identity(values):
-                return values
-        ''', [make_array_type(int64_t)])
+def test_array_return_uses_python_owner_not_native_descriptor():
+    from pyjiting.types import object_t
+    _, signature = infer_function('''
+        def identity(values):
+            return values
+    ''', [make_array_type(int64_t)])
+    assert signature.return_type == object_t
 
 
 def test_numeric_branch_assignments_and_returns_join_to_a_common_type():

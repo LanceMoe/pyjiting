@@ -1,3 +1,5 @@
+import ast
+
 from . import ast as core
 from .errors import InferError
 from .intrinsics import (LIST_INTEGER_METHODS, LIST_RETURNING_METHODS, MATH_INTRINSICS, SET_RETURNING_METHODS,
@@ -95,14 +97,16 @@ class TypeInferencer:
                 ty = actual
             else:
                 ty = self._coerce(actual, arg.annotation, arg) if arg.annotation else actual
+            if is_array(ty) and any(isinstance(n, ast.Name) and n.id == arg.id
+                                    and isinstance(n.ctx, ast.Store) for n in ast.walk(node.definition)):
+                # Rebinding can change dtype, layout or ownership.
+                ty = object_t
             arg.type, self.env[arg.id] = ty, ty
             if arg.annotation is not None:
                 self.annotations[arg.id] = arg.annotation
         for stmt in node.body: self._visit_statement(stmt)
         if self.return_type is None: self.return_type = void_t
         if node.return_annotation: self.return_type = self._coerce(self.return_type, node.return_annotation, node)
-        if contains_array(self.return_type):
-            raise InferError('ndarray return values are not supported', node)
         if self.return_type != void_t and node.return_annotation != object_t and not self._always_returns(node.body):
             raise InferError('non-Void function has a path without return', node)
         return FuncType(args=self.arg_types, return_type=self.return_type)
@@ -215,6 +219,8 @@ class TypeInferencer:
 
     def visit_Assign(self, node):
         value_ty = self.visit(node.value); expected = node.annotation or self.env.get(node.ref)
+        if contains_array(value_ty):
+            value_ty = object_t
         if value_ty == void_t: raise InferError('cannot assign a Void value', node)
         if node.annotation is not None:
             self.annotations[node.ref] = node.annotation
@@ -245,7 +251,7 @@ class TypeInferencer:
 
     def visit_StoreIndex(self, node):
         array_ty = self.visit(node.value)
-        if is_boxed(array_ty):
+        if self._object_index(node, array_ty):
             self._boxed_subscript(node)
             node.type = self.visit(node.rhs)
             self._boxed_types([node.type], node.rhs)
@@ -256,7 +262,7 @@ class TypeInferencer:
 
     def visit_AugStoreIndex(self, node):
         array_ty = self.visit(node.value)
-        if is_boxed(array_ty):
+        if self._object_index(node, array_ty):
             self._boxed_subscript(node)
             self._boxed_types([self.visit(node.rhs)], node.rhs)
             node.type = object_t
@@ -281,6 +287,13 @@ class TypeInferencer:
     def _boxed_subscript(self, node):
         self._boxed_types([self.visit(index) for index in node.indices], node)
 
+    def _object_index(self, node, ty):
+        node.boxed = is_boxed(ty) or (is_array(ty) and any(
+            isinstance(index, (core.Slice, core.LitNone, core.LitObject, core.LitList))
+            or not is_integer(self.visit(index)) or index.type == bool_t
+            for index in node.indices))
+        return node.boxed
+
     def visit_Slice(self, node):
         for bound in (node.lower, node.upper, node.step):
             if bound is not None:
@@ -296,7 +309,7 @@ class TypeInferencer:
 
     def visit_Index(self, node):
         value_ty = self.visit(node.value)
-        if is_boxed(value_ty):
+        if self._object_index(node, value_ty):
             self._boxed_subscript(node)
             slicing = not node.tuple_key and isinstance(node.indices[0], core.Slice)
             node.type = value_ty if slicing and value_ty in (
@@ -343,9 +356,10 @@ class TypeInferencer:
                 return node.type
             if not is_array(actual): raise InferError('shape requires an array', node)
             node.type = shape_t; return node.type
-        if node.fn in core.ARITHMETIC_OPS | core.BITWISE_OPS | {'lshift#', 'rshift#'}:
+        if node.fn in core.ARITHMETIC_OPS | core.BITWISE_OPS | {'lshift#', 'rshift#', 'matmul#'}:
             left = self.visit(node.args[0]); right = self.visit(node.args[1])
-            if is_boxed(left) or is_boxed(right) or _tuple_like(left) or _tuple_like(right) or node.fn in ('lshift#', 'rshift#'):
+            if (is_boxed(left) or is_boxed(right) or is_array(left) or is_array(right)
+                    or _tuple_like(left) or _tuple_like(right) or node.fn in ('lshift#', 'rshift#', 'matmul#')):
                 self._boxed_types([left, right], node)
                 node.operand_type = object_t
                 node.type = list_t if (
@@ -391,7 +405,7 @@ class TypeInferencer:
             node.operand_type = node.type = common; return common
         if node.fn in ('neg#', 'pos#', 'invert#'):
             ty = self.visit(node.args[0])
-            if is_boxed(ty) or node.fn == 'invert#' or ty == bool_t:
+            if is_boxed(ty) or is_array(ty) or node.fn == 'invert#' or ty == bool_t:
                 node.operand_type = object_t
                 node.type = complex_t if ty == complex_t and node.fn != 'invert#' else object_t
                 return node.type
@@ -425,7 +439,8 @@ class TypeInferencer:
         boxed_comparison = False
         for op, comparator in zip(node.ops, node.comparators):
             right = self.visit(comparator)
-            if is_boxed(left) or is_boxed(right) or _tuple_like(left) or _tuple_like(right):
+            if (is_boxed(left) or is_boxed(right) or is_array(left) or is_array(right)
+                    or _tuple_like(left) or _tuple_like(right)):
                 self._boxed_types([left, right], node)
                 boxed_comparison = True
                 left = right
@@ -471,6 +486,8 @@ class TypeInferencer:
             raise InferError(f'cannot use {test_type} as a condition', node.test)
         left, right = self.visit(node.body), self.visit(node.orelse)
         node.type = self._join(left, right)
+        if is_array(left) and is_array(right):
+            node.type = object_t
         if node.type in (None, void_t, shape_t) or is_array(node.type):
             raise InferError(f'incompatible conditional expression types {left} and {right}', node)
         return node.type
@@ -546,7 +563,7 @@ class TypeInferencer:
 
     def visit_Return(self, node):
         value_ty = void_t if node.value is None else self.visit(node.value)
-        if self.return_annotation == object_t:
+        if self.return_annotation == object_t or contains_array(value_ty):
             value_ty = self._coerce(value_ty, object_t, node)
         if self.return_type is None:
             self.return_type = value_ty

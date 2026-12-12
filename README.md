@@ -81,7 +81,7 @@ Dictionaries support displays with `**mapping`, comprehensions, and `dict()` fro
 
 The JIT accepts and returns `complex`, `bytes`, `bytearray`, `memoryview`, `range`, `slice` and `None`. Python handles complex arithmetic, binary sequence methods, buffer views, and range and slice operations. Mutable buffers and views retain their identity, so writes through a writable view reach the original buffer. String methods such as `split()`, `encode()` and `format()` also use the Python runtime when there is no native implementation.
 
-Annotations such as `int | None`, `Optional[int]`, and `object` use Python objects at runtime. Union annotations do not enforce the individual member types. Boolean results retain their `bool` type, including inside a fixed tuple. Native `int` arguments use signed 64-bit integers, and native integer arithmetic wraps on overflow. A value explicitly passed as `object` uses Python arithmetic. Native NumPy arrays still support four numeric dtypes and cannot be returned directly.
+Annotations such as `int | None`, `Optional[int]`, and `object` use Python objects at runtime. Union annotations do not enforce the individual member types. Boolean results retain their `bool` type, including inside a fixed tuple. Native `int` arguments use signed 64-bit integers, and native integer arithmetic wraps on overflow. A value explicitly passed as `object` uses Python arithmetic. Native NumPy parameters support four numeric dtypes. Returning an array preserves the Python owner, including inside tuples.
 
 ### Numeric and array semantics
 
@@ -89,8 +89,8 @@ pyjiting uses fixed-width Int32/Int64 values, not arbitrary-precision Python int
 
 Integer arithmetic follows two's-complement fixed-width behavior. In particular, the minimum signed integer divided by -1 remains the minimum signed integer, rather than attempting arbitrary-precision promotion.
 
-Array descriptors carry `data`, `ndim`, `shape`, byte `strides`, `itemsize`, NumPy flags, and a reference to the Python array. That reference preserves NumPy behavior in `list(array)` and preserves the array object in `[array]`. Element reads and writes support checked negative indices and multidimensional, transposed, sliced, negative-stride, byte-strided, and unaligned NumPy views. Loads and stores use alignment-safe accesses; an actual write to a read-only view raises `ValueError("assignment destination is read-only")`. Out-of-range element or shape indices raise `IndexError`; an index-count mismatch raises `ValueError`. Array creation, broadcasting, array returns, and whole-array ufunc operations remain deliberately unsupported.
-Strided arrays of any rank support native whole-array `sum`, `any`, and `all`; int32/float32 sums widen to int64/float64 and empty identities match Python. Axis reductions remain unsupported.
+Array descriptors carry `data`, `ndim`, `shape`, byte `strides`, `itemsize`, NumPy flags, and a reference to the Python array. That reference preserves NumPy behavior in `list(array)` and preserves the array object in `[array]`. Element reads and writes support checked negative indices and multidimensional, transposed, sliced, negative-stride, byte-strided, and unaligned NumPy views. Loads and stores use alignment-safe accesses; an actual write to a read-only view raises `ValueError("assignment destination is read-only")`. Out-of-range element or shape indices raise `IndexError`; an index-count mismatch raises `ValueError`. Array creation, slices, broadcasting, matrix multiplication and ufuncs call NumPy on the original objects. Views share storage. See `examples/example_numpy_pipeline.py`.
+Strided arrays of any rank support native whole-array `sum`, `any`, and `all`; int32/float32 sums widen to int64/float64 and empty identities match Python. Use `np.sum(x, axis=...)` or `x.sum(axis=...)` for NumPy reductions, including `keepdims` and negative axes.
 
 Immutable numeric and string globals/nonlocals are frozen into Core literals when `@jit` is applied. Native `math` support includes `sin`, `cos`, `sqrt`, `exp`, `log`, `log2`, `log10`, floating classification, and the standard constants. Domain and range failures use the JIT error ABI.
 
@@ -110,7 +110,7 @@ For LLVM functions, use `compiled.specialize(*args, **kwargs)` to compile withou
 
 With `fallback=True`, unsupported frontend, inference, or code-generation paths execute the original Python function. The emitted `FallbackWarning` exposes `function`, `reason`, and `error_type`; `fallback_warning` accepts `"once"` (default), `"always"`, or `"ignore"`. Specialization limits, context resource limits, closed runtimes, and internal LLVM failures never fall back. String indexing and comparisons are native UTF-32 operations; complex Unicode transforms such as `upper()` and `lower()` still call the Python string runtime, and their crossings remain visible through `runtime_stats()['string_callbacks']`.
 
-For array-producing kernels, pass a caller-owned output array instead of returning an internal descriptor; see `examples/example_array_output.py`. Shape and dtype must be compatible and the output must be writeable. Independent outputs, exact in-place updates, and non-overlapping views sharing a base are supported. Partially overlapping input/output views are deliberately outside the contract because sequential writes can alter later reads.
+To reuse output storage, pass a caller-owned output array. See `examples/example_array_output.py`. Shape and dtype must be compatible and the output must be writeable. Independent outputs, exact in-place updates, and non-overlapping views sharing a base are supported. Partially overlapping input/output views are deliberately outside the contract because sequential writes can alter later reads.
 ## Requirements
 - Python >= 3.12
 - [uv](https://docs.astral.sh/uv/)
@@ -307,7 +307,7 @@ This is a research/educational project, not a production JIT. Among others:
 - Functions with a specific return type must return on every control-flow path. Optional, union, and object returns can fall through to `None`.
 - Integer power requires a compile-time constant exponent because a dynamic negative exponent has no single static return type.
 - Registered (`@reg`) functions need supported scalar or string annotations. Callback exceptions are re-raised at the outer Python call site; they do not cross the ctypes ABI.
-- LLVM functions still have restrictions on global object values, type annotations, multidimensional array iteration, reduction axes, and whole-array NumPy operations.
+- LLVM functions still have restrictions on global object values, type annotations, and native multidimensional array iteration.
 # Special thanks
 
 Inspired by [numpile](https://dev.stephendiehl.com/numpile/) tutorial and continue to work on this basis.

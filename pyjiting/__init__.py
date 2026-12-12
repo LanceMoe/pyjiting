@@ -1,4 +1,4 @@
-__version__ = "0.5.0"
+__version__ = "0.6.0"
 
 from .main import (JITContext, clear_cache, get_llvm_ir, inspect_specializations, jit,
                    jit_from_source, reg, runtime_stats)

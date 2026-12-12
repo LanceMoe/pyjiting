@@ -4,6 +4,7 @@ import inspect
 import math
 import types
 import typing
+import numpy as np
 from collections.abc import Callable
 from textwrap import dedent
 
@@ -165,6 +166,11 @@ class ASTVisitor(ast.NodeVisitor):
         if len(functions) != 1:
             raise CompileError('source must contain exactly one function', node)
         definition = functions[0]
+        self._imports = {
+            alias.asname or alias.name.split('.')[0]
+            for item in node.body if isinstance(item, (ast.Import, ast.ImportFrom))
+            for alias in item.names
+        }
         function = self._visit_function(definition)
         function.definition = definition
         function.source_imports = [item for item in node.body if isinstance(item, (ast.Import, ast.ImportFrom))]
@@ -227,6 +233,8 @@ class ASTVisitor(ast.NodeVisitor):
         if node.returns is not None and return_annotation is None:
             return_annotation = type(None)
         hint = get_type_hint(return_annotation)
+        if is_dynamic_array_annotation(return_annotation):
+            hint = object_t
         if node.returns is not None and hint is None:
             raise CompileError('unsupported return annotation', node.returns)
         function = core.Fun(node.name, args, [self.visit(stmt) for stmt in node.body],
@@ -264,13 +272,14 @@ class ASTVisitor(ast.NodeVisitor):
         if isinstance(node.ctx, ast.Load) and node.id not in self._local_names and node.id in self._constants:
             if any(self._constants[node.id] is kind for kind in _TYPE_NAMES.values()):
                 return core.LitObject(self._constants[node.id], node)
-            if callable(self._constants[node.id]):
+            if callable(self._constants[node.id]) or self._constants[node.id] is np:
                 return core.Global(node.id, node)
             return self._literal(self._constants[node.id], node)
         if isinstance(node.ctx, ast.Load) and node.id in _TYPE_NAMES and self._is_builtin(node.id):
             return core.LitObject(_TYPE_NAMES[node.id], node)
         if (isinstance(node.ctx, ast.Load) and node.id not in self._local_names
-                and (self._source_namespace or node.id in self._namespace or hasattr(builtins, node.id))):
+                and (self._source_namespace or node.id in self._namespace
+                     or node.id in self._imports or hasattr(builtins, node.id))):
             return core.Global(node.id, node)
         return core.Var(node.id, source=node)
 
@@ -545,6 +554,10 @@ class ASTVisitor(ast.NodeVisitor):
         name = node.func.id
         if name in self._local_names or name in self._comp_locals:
             return core.Invoke(self.visit(node.func), args, names, values, node)
+        binding = self._bindings.get(name, self._namespace.get(name))
+        if (name in self._imports or isinstance(binding, np.ufunc)
+                or getattr(binding, '__module__', None) == 'numpy'):
+            return core.Invoke(core.Global(name, node.func), args, names, values, node)
         if name in FUNCTION_INTRINSICS:
             if not self._is_builtin(name):
                 return core.Invoke(core.Global(name, node.func), args, names, values, node)
@@ -570,7 +583,6 @@ class ASTVisitor(ast.NodeVisitor):
             module_value = self._constants.get(module_name, math if module_name == 'math' else None)
             if module_value is math and module_name not in self._local_names and node.attr in MATH_CONSTANTS:
                 return core.LitFloat(getattr(math, node.attr), node, double64_t)
-        if node.attr == 'shape': return core.Prim('shape#', [self.visit(node.value)], node)
         return core.Attribute(self.visit(node.value), node.attr, node)
 
     def _subscript_parts(self, node):
@@ -584,6 +596,9 @@ class ASTVisitor(ast.NodeVisitor):
 
     def visit_Subscript(self, node):
         value, indices = self._subscript_parts(node)
+        if (isinstance(value, core.Attribute) and value.name == 'shape'
+                and len(indices) == 1 and not isinstance(indices[0], core.Slice)):
+            value = core.Prim('shape#', [value.value], node.value)
         return core.Index(value, indices, node)
 
     def generic_visit(self, node): raise CompileError(f'unsupported syntax: {type(node).__name__}', node)

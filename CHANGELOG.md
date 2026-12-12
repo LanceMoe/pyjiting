@@ -2,6 +2,14 @@
 
 All notable changes to Pyjiting are documented in this file.
 
+## 0.6.0
+
+- Return NumPy owners safely from LLVM functions, including views and nested
+  tuples. Preserve identity and storage sharing across JIT calls.
+- Dispatch broadcasting, vector comparisons, matrix multiplication, slices,
+  ufuncs and axis reductions to NumPy, with keyword and `out` support.
+- Use direct stride multiplication for one-dimensional native reductions.
+
 ## 0.5.0
 
 - Specialize read-only homogeneous Python int and float list loops on packed

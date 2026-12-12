@@ -78,7 +78,7 @@ Pyjiting は、関数が最初に呼び出されたタイミングでネイテ�
 
 JIT は `complex`、`bytes`、`bytearray`、`memoryview`、`range`、`slice`、`None` を受け取り、返せます。複素数演算、バイナリシーケンスのメソッド、バッファビュー、範囲とスライスの操作は Python に従います。バッファとビューの同一性を保ち、書き込み可能なビューの変更は元のバッファに反映されます。`split()`、`encode()`、`format()` などの文字列メソッドも Python で実行できます。
 
-`int | None`、`Optional[int]`、`object` などの注釈は、実行時に Python オブジェクトを使用します。共用体の各メンバー型は検査しません。固定タプルの要素を含め、真偽値は `bool` 型で返します。ネイティブの `int` は符号付き 64 ビットで、演算がオーバーフローするとラップします。`object` と注釈した引数は Python の算術を使います。ネイティブの NumPy 配列は数値型 4 種類に対応し、直接返すことはできません。
+`int | None`、`Optional[int]`、`object` などの注釈は、実行時に Python オブジェクトを使用します。共用体の各メンバー型は検査しません。固定タプルの要素を含め、真偽値は `bool` 型で返します。ネイティブの `int` は符号付き 64 ビットで、演算がオーバーフローするとラップします。`object` と注釈した引数は Python の算術を使います。ネイティブの配列引数は数値型 4 種類に対応します。配列の戻り値はタプル内でも元の Python オブジェクトを保ちます。
 
 ### 数値と配列のセマンティクス
 
@@ -86,8 +86,8 @@ Pyjiting は、任意精度の Python 整数ではなく、固定幅の Int32/In
 
 整数演算は 2 の補数表現による固定幅の挙動に準拠します。特に、符号付き最小整数を -1 で割った場合でも任意精度への昇格は行われず、オーバーフローして符号付き最小整数のままとなります。
 
-配列ディスクリプタは `data`、`ndim`、`shape`、バイト単位の `strides`、`itemsize`、NumPy flags、元の配列への参照を保持します。`list(array)` では NumPy の反復の挙動が維持され、`[array]` では配列の同一性が維持されます。要素と shape の負添字および境界検査に対応し、転置、slice、負 stride、バイト stride、未アライン view も安全に処理します。実際に読み取り専用配列へ書き込むと `ValueError("assignment destination is read-only")` になります。範囲外は `IndexError`、添字数の不一致は `ValueError` です。配列生成、ブロードキャスト、配列の戻り値、配列全体の ufunc は未対応です。
-任意ランクの Strided 配列ではネイティブな全体 `sum`、`any`、`all` を利用でき、int32/float32 の和は int64/float64 へ拡張され、空配列の単位元は Python と一致します。axis リダクションは未対応です。
+配列ディスクリプタは `data`、`ndim`、`shape`、バイト単位の `strides`、`itemsize`、NumPy flags、元の配列への参照を保持します。`list(array)` では NumPy の反復の挙動が維持され、`[array]` では配列の同一性が維持されます。要素と shape の負添字および境界検査に対応し、転置、slice、負 stride、バイト stride、未アライン view も安全に処理します。実際に読み取り専用配列へ書き込むと `ValueError("assignment destination is read-only")` になります。範囲外は `IndexError`、添字数の不一致は `ValueError` です。配列生成、スライス、ブロードキャスト、行列積と ufunc は NumPy が一括実行します。ビューは元のメモリを共有します。`examples/example_numpy_pipeline.py` を参照してください。
+任意ランクの Strided 配列ではネイティブな全体 `sum`、`any`、`all` を利用でき、int32/float32 の和は int64/float64 へ拡張され、空配列の単位元は Python と一致します。軸に沿った集約は `np.sum(x, axis=...)` や `x.sum(axis=...)` で NumPy に委譲します。負の軸と `keepdims` に対応します。
 
 不変の数値／文字列グローバルおよびクロージャ値は `@jit` 適用時に Core リテラルとして固定されます。ネイティブ `math` は `sin`、`cos`、`sqrt`、`exp`、`log`、`log2`、`log10`、浮動小数点分類、標準定数に対応し、domain/range エラーは JIT エラー ABI で伝播します。
 
@@ -107,7 +107,7 @@ LLVM 関数では `compiled.specialize(*args, **kwargs)` で実行せずにコ�
 
 `fallback=True` では frontend、型推論、codegen が未対応の経路だけ元の Python 関数を実行します。`FallbackWarning` は `function`、`reason`、`error_type` を公開し、`fallback_warning` は既定の `"once"`、`"always"`、`"ignore"` から選べます。関数の特化上限、context のリソース上限、close 済み runtime、LLVM 内部エラーは fallback しません。文字列の index と比較はネイティブ UTF-32 経路です。`upper()`、`lower()` など複雑な Unicode 変換は引き続き Python runtime を呼び、その回数は `runtime_stats()['string_callbacks']` で確認できます。
 
-配列結果を生成する kernel では内部 descriptor を返さず、呼び出し側が所有する output 配列を渡してください。`examples/example_array_output.py` を参照してください。shape/dtype の互換性と書き込み可能な output が必要です。独立 output、完全な in-place、同じ base を共有する非重複 view をサポートします。部分的に重なる input/output view は、順次書き込みが後続読み取りを変えるため契約外です。
+出力バッファを再利用する場合は呼び出し側から output 配列を渡せます。`examples/example_array_output.py` を参照してください。shape/dtype の互換性と書き込み可能な output が必要です。独立 output、完全な in-place、同じ base を共有する非重複 view をサポートします。部分的に重なる input/output view は、順次書き込みが後続読み取りを変えるため契約外です。
 
 ## 動作要件
 
@@ -311,7 +311,7 @@ pyjiting/
 * 具体的な戻り型の関数は、すべての制御フローパスで値を返します。オプショナル型、共用体、オブジェクト型の場合は暗黙に `None` を返せます。
 * 整数のべき乗（`**`）は、指数部がコンパイル時定数である必要があります（動的な負の指数は静的に戻り型を一意に決定できないため）。
 * `@reg` 関数はサポート対象のスカラ型または文字列型アノテーションを完全に備える必要があります。コールバック例外は最外層の Python 呼び出し地点で再送出され、ctypes ABI を跨ぎません。
-* LLVM 関数にはグローバルオブジェクト、型注釈、多次元配列の反復、axis リダクション、NumPy 配列全体の演算に制約があります。
+* LLVM 関数にはグローバルオブジェクト、型注釈、多次元配列のネイティブ反復に制約があります。
 
 # 謝辞
 

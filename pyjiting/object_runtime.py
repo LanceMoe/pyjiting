@@ -153,6 +153,7 @@ def _check_keyword(function, target, key):
 
 
 _primitives = {
+    'matmul#': operator.matmul,
     'add#': operator.add, 'sub#': operator.sub, 'mult#': operator.mul,
     'div#': operator.truediv, 'floordiv#': operator.floordiv, 'mod#': operator.mod,
     'pow#': operator.pow, 'neg#': operator.neg,
@@ -166,6 +167,7 @@ _primitives = {
     'is#': operator.is_, 'isnot#': operator.is_not,
 }
 _inplace_primitives = {
+    'matmul#': operator.imatmul,
     'add#': operator.iadd, 'sub#': operator.isub, 'mult#': operator.imul,
     'div#': operator.itruediv, 'floordiv#': operator.ifloordiv,
     'mod#': operator.imod, 'pow#': operator.ipow,

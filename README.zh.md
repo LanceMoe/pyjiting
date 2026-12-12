@@ -78,7 +78,7 @@ Pyjiting 在函数首次被调用时将其 JIT 编译为原生机器码。被 `@
 
 JIT 可接收和返回 `complex`、`bytes`、`bytearray`、`memoryview`、`range`、`slice` 和 `None`。复数运算、二进制序列方法、缓冲区视图和范围与切片操作沿用 Python 语义。可变缓冲区及视图保留对象身份，通过可写视图修改会反映到原缓冲区。`split()`、`encode()`、`format()` 等没有原生实现的字符串方法由 Python 执行。
 
-`int | None`、`Optional[int]` 和 `object` 等注解在运行时使用 Python 对象，联合类型注解不逐一验证成员类型。布尔返回值（包括固定元组里的布尔值）保留 `bool` 类型。原生 `int` 使用有符号 64 位整数，运算溢出会回绕。显式标注 `object` 的参数使用 Python 算术。原生 NumPy 数组仍支持四种数值 dtype，不能直接返回。
+`int | None`、`Optional[int]` 和 `object` 等注解在运行时使用 Python 对象，联合类型注解不逐一验证成员类型。布尔返回值（包括固定元组里的布尔值）保留 `bool` 类型。原生 `int` 使用有符号 64 位整数，运算溢出会回绕。显式标注 `object` 的参数使用 Python 算术。原生 NumPy 数组参数支持四种数值 dtype。返回数组或包含数组的元组时保留 Python 数组对象。
 
 ### 数值与数组语义
 
@@ -86,8 +86,8 @@ Pyjiting 采用定宽的 Int32/Int64，而非 Python 原生的任意精度大整
 
 整数运算严格遵循二进制补码的定宽语义。特别地，最小有符号负数除以 `-1` 时不会自动提升精度，而是直接发生溢出并保留为最小有符号负数。
 
-数组描述符保存 `data`、`ndim`、`shape`、以字节表示的 `strides`、`itemsize`、NumPy flags 和原数组的引用。`list(array)` 保留 NumPy 的迭代行为，`[array]` 保留数组的对象身份。元素和 shape 索引支持负数并进行边界检查，支持转置、切片、负 stride、字节 stride 以及未对齐 view；读写使用对齐安全的访问。向只读数组实际写入会抛出 `ValueError("assignment destination is read-only")`；越界抛出 `IndexError`，索引维度数不匹配则抛出 `ValueError`。数组创建、广播、数组返回及整组 ufunc 运算仍不支持。
-任意维度 Strided 数组支持原生全量 `sum`、`any` 和 `all`；int32/float32 求和提升为 int64/float64，空数组身份值与 Python 一致。axis 归约仍不支持。
+数组描述符保存 `data`、`ndim`、`shape`、以字节表示的 `strides`、`itemsize`、NumPy flags 和原数组的引用。`list(array)` 保留 NumPy 的迭代行为，`[array]` 保留数组的对象身份。元素和 shape 索引支持负数并进行边界检查，支持转置、切片、负 stride、字节 stride 以及未对齐 view；读写使用对齐安全的访问。向只读数组实际写入会抛出 `ValueError("assignment destination is read-only")`；越界抛出 `IndexError`，索引维度数不匹配则抛出 `ValueError`。数组创建、切片、广播、矩阵乘法和 ufunc 由 NumPy 批量执行，视图保留共享存储。示例见 `examples/example_numpy_pipeline.py`。
+任意维度 Strided 数组支持原生全量 `sum`、`any` 和 `all`；int32/float32 求和提升为 int64/float64，空数组身份值与 Python 一致。通过 `np.sum(x, axis=...)` 或 `x.sum(axis=...)` 等调用 NumPy 按轴归约，支持负轴和 `keepdims`。
 
 不可变的数值/字符串全局与闭包值会在应用 `@jit` 时冻结为 Core 字面量。原生 `math` 支持 `sin`、`cos`、`sqrt`、`exp`、`log`、`log2`、`log10`、浮点分类及常量；domain/range 异常沿 JIT 错误 ABI 传播。
 
@@ -107,7 +107,7 @@ LLVM 函数可用 `compiled.specialize(*args, **kwargs)` 只编译而不执行�
 
 启用 `fallback=True` 时，前端、类型推断或 codegen 不支持的路径会执行原 Python 函数。`FallbackWarning` 提供 `function`、`reason` 和 `error_type` 字段；`fallback_warning` 可设为默认的 `"once"`、`"always"` 或 `"ignore"`。函数特化上限、context 资源上限、已关闭 runtime 和 LLVM 内部错误绝不会回退。字符串索引和比较使用原生 UTF-32 路径；`upper()`、`lower()` 等复杂 Unicode 转换仍进入 Python 字符串 runtime，并可通过 `runtime_stats()['string_callbacks']` 观察。
 
-需要生成数组结果的 kernel 应由调用者传入 output，而不是返回内部 descriptor，参见 `examples/example_array_output.py`。shape/dtype 必须兼容且 output 必须可写；独立输出、精确 in-place 和共享 base 的不重叠 view 受支持。部分重叠输入/输出 view 不在契约内，因为顺序写入可能改变后续读取。
+需要复用输出缓冲区时可由调用者传入 output，参见 `examples/example_array_output.py`。shape/dtype 必须兼容且 output 必须可写；独立输出、精确 in-place 和共享 base 的不重叠 view 受支持。部分重叠输入/输出 view 不在契约内，因为顺序写入可能改变后续读取。
 
 ## 环境要求
 
@@ -311,7 +311,7 @@ pyjiting/
 * 具有具体返回类型的函数必须在所有控制流分支上返回值。可选、联合及对象返回类型允许隐式返回 `None`。
 * 整数幂运算（`**`）的指数必须为编译期常量（因动态负指数无法推导确定单一的静态返回类型）。
 * 使用 `@reg` 注册的回调函数必须提供完整的标量或字符串类型注解。回调异常会在最外层 Python 调用点重新抛出，而不会跨越 ctypes ABI。
-* LLVM 函数仍对全局对象值、类型注解、多维数组迭代、按轴归约和整组 NumPy 矢量化操作有限制。
+* LLVM 函数仍对全局对象值、类型注解、多维数组原生迭代有限制。
 
 # 特别致谢
 

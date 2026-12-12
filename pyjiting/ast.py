@@ -289,7 +289,7 @@ PRIM_OPS = {
     ast.In: 'in#', ast.NotIn: 'notin#',
     ast.Is: 'is#', ast.IsNot: 'isnot#',
     ast.BitOr: 'bitor#', ast.BitAnd: 'bitand#', ast.BitXor: 'bitxor#',
-    ast.LShift: 'lshift#', ast.RShift: 'rshift#',
+    ast.LShift: 'lshift#', ast.RShift: 'rshift#', ast.MatMult: 'matmul#',
 }
 ARITHMETIC_OPS = {'add#', 'sub#', 'mult#', 'div#', 'floordiv#', 'mod#', 'pow#'}
 BITWISE_OPS = {'bitor#', 'bitand#', 'bitxor#'}

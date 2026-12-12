@@ -238,7 +238,7 @@ class LLVMCodeGen:
             self.builder.store(initial, self.return_slot)
         for core_arg, ll_arg, ty in zip(node.args, self.function.args, self.args):
             ll_arg.name = core_arg.id
-            if is_array(ty):
+            if is_array(core_arg.type):
                 self.locals[core_arg.id] = ll_arg
                 zero = ir.Constant(ir_i32, 0)
                 data = self.builder.gep(ll_arg, [zero, zero]); ndim = self.builder.gep(ll_arg, [zero, ir.Constant(ir_i32, 1)])
@@ -582,7 +582,7 @@ class LLVMCodeGen:
             self._store_local(name, item, node.ref_types[index])
 
     def visit_StoreIndex(self, node):
-        if is_boxed(node.value.type):
+        if node.boxed:
             rhs = self._boxed_value(node.rhs)
             value, key = self._object_subscript(node)
             self._object_call('setitem', ir_void, [value, key, rhs])
@@ -594,7 +594,7 @@ class LLVMCodeGen:
         self.builder.store(value, address, align=1)
 
     def visit_AugStoreIndex(self, node):
-        if is_boxed(node.value.type):
+        if node.boxed:
             value, key = self._object_subscript(node)
             left = self._object_call('getitem', object_pointer, [value, key])
             right = self._boxed_value(node.rhs)
@@ -717,6 +717,9 @@ class LLVMCodeGen:
         if len(node.ops) == 1:
             comparator = node.comparators[0]
             right = self.visit(comparator); common = self._common(left_ty, comparator.type)
+            if node.type == object_t and common == object_t:
+                return self._object_call(node.ops[0], object_pointer,
+                                         [self._box(left, left_ty), self._box(right, comparator.type)])
             matched = self._compare(node.ops[0], self.cast(left, left_ty, common),
                                     self.cast(right, comparator.type, common), common)
             return self.cast(self.builder.zext(matched, ir_i64), bool_t, node.type)
@@ -747,7 +750,9 @@ class LLVMCodeGen:
         return self.cast(result, bool_t, node.type)
 
     def _common(self, left, right):
-        if is_boxed(left) or is_boxed(right) or is_tuple(left) or is_tuple(right): return object_t
+        if (is_boxed(left) or is_boxed(right) or is_tuple(left) or is_tuple(right)
+                or is_array(left) or is_array(right)):
+            return object_t
         if (left == int64_t and is_float(right)) or (right == int64_t and is_float(left)):
             return object_t  # converting a large integer to double can change the comparison
         if (left == int32_t and is_float(right)) or (right == int32_t and is_float(left)):
@@ -1336,6 +1341,17 @@ class LLVMCodeGen:
         length = self.builder.load(length_ptr)
         self.builder.cbranch(self.builder.icmp_signed('<', index, length), body, after)
         self.set_block(body)
+        linear = self.new_block(f'{operation}_linear')
+        load = self.new_block(f'{operation}_load')
+        general = self.new_block(f'{operation}_strided')
+        # A one-dimensional slice needs just a stride multiply. Avoid a
+        # division and remainder per item, including for reversed views.
+        self.builder.cbranch(self.builder.icmp_signed('==', metadata['ndim'], self.const(1)),
+                             linear, general)
+        self.set_block(linear)
+        linear_offset = self.builder.mul(index, self.builder.load(metadata['strides']))
+        self.builder.branch(load)
+        self.set_block(general)
         self.builder.store(index, remaining_ptr)
         self.builder.store(ir.Constant(ir_i64, 0), offset_ptr)
         self.builder.store(self.builder.sub(metadata['ndim'], ir.Constant(ir_i64, 1)), dimension_ptr)
@@ -1355,7 +1371,13 @@ class LLVMCodeGen:
         self.builder.store(self.builder.sub(dimension, ir.Constant(ir_i64, 1)), dimension_ptr)
         self.builder.branch(offset_test)
         self.set_block(offset_done)
-        address = self._array_element_address(metadata, self.builder.load(offset_ptr))
+        strided_offset = self.builder.load(offset_ptr)
+        self.builder.branch(load)
+        self.set_block(load)
+        selected_offset = self.builder.phi(ir_i64)
+        selected_offset.add_incoming(linear_offset, linear)
+        selected_offset.add_incoming(strided_offset, offset_done)
+        address = self._array_element_address(metadata, selected_offset)
         element = self.builder.load(address, align=1)
         if operation == 'sum':
             widened = self.cast(element, metadata['element'], node.type)

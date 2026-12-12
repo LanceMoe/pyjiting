@@ -182,7 +182,7 @@ def is_boxed(ty):
 
 
 def is_boxable(ty):
-    return is_boxed(ty) or is_numeric(ty) or is_string(ty) or (
+    return is_boxed(ty) or is_array(ty) or is_numeric(ty) or is_string(ty) or (
         is_tuple(ty) and all(is_boxable(element) for element in ty.elements))
 
 
