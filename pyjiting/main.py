@@ -432,6 +432,8 @@ def compile_specialization(tree, arg_types):
                 'python_operations': tuple(sorted(generator.python_operations)),
                 'compile_time_ns': perf_counter_ns() - started_ns,
                 'compile_count': 1,
+                'execution_time_ns': 0,
+                'vectorized': any(f'<{width} x ' in (optimized_ir or "") for width in (2, 4, 8, 16, 32, 64)),
                 'generation': generation,
                 'calls': 0,
             }
@@ -504,6 +506,7 @@ def _wrapper_for_tree(tree, fn, fallback=False, max_specializations=DEFAULT_MAX_
     tree.numeric_lists = numeric_list_candidates(tree)
     tree.slot_candidates = _slot_candidates(tree)
     tree.scalar_returns = ()
+    last_scalar = None
     if not python_features:
         returned = {n.value.id for n in py_ast.walk(tree.definition)
                     if isinstance(n, py_ast.Return) and isinstance(n.value, py_ast.Name)}
@@ -540,6 +543,7 @@ def _wrapper_for_tree(tree, fn, fallback=False, max_specializations=DEFAULT_MAX_
         return tuple(bound.arguments[name] for name in signature.parameters)
 
     def wrapper(*args, **kwargs):
+        nonlocal last_scalar
         state.ensure_open()
         if python_features:
             frontend_error = getattr(tree, 'frontend_error', None)
@@ -553,9 +557,27 @@ def _wrapper_for_tree(tree, fn, fallback=False, max_specializations=DEFAULT_MAX_
                     tree.python_calls += 1
             return result
         normalized = normalize_args(args, kwargs)
+        # A one-entry cache avoids repeating type inference and guard setup
+        # for ordinary scalar calls. Keep the dispatcher cache authoritative.
+        scalar = all(type(arg) is float or type(arg) is bool or
+                     type(arg) is int and -sys.maxsize - 1 <= arg <= sys.maxsize
+                     for arg in normalized)
+        kinds = tuple(map(type, normalized)) if scalar else None
+        cached = last_scalar
+        compiled = key = None
+        if cached is not None and kinds == cached[0]:
+            key = cached[1]
+            with state.cache_lock:
+                compiled = state.function_cache.get(key)
+                if compiled is not None:
+                    state.runtime_counters['compile_hits'] += 1
         try:
             try:
-                compiled, normalized, arg_types = _prepare_call(tree, normalized)
+                if compiled is None:
+                    compiled, normalized, arg_types = _prepare_call(tree, normalized)
+                    key = specialization_key(tree, arg_types)
+                    if scalar:
+                        last_scalar = (kinds, key)
             except _UnsupportedType as error:
                 tree.last_unsupported = str(error)
                 if not fallback:
@@ -571,11 +593,14 @@ def _wrapper_for_tree(tree, fn, fallback=False, max_specializations=DEFAULT_MAX_
             with state.cache_lock:
                 tree.fallback_calls += 1
             return result
+        started = perf_counter_ns()
         result = compiled(*normalized)
-        key = specialization_key(tree, arg_types)
+        elapsed = perf_counter_ns() - started
         with state.cache_lock:
-            if key in state.specialization_metrics:
-                state.specialization_metrics[key]['calls'] += 1
+            if state.function_cache.get(key) is compiled:
+                metrics = state.specialization_metrics[key]
+                metrics['calls'] += 1
+                metrics['execution_time_ns'] += elapsed
         return result
 
     functools.update_wrapper(wrapper, fn)
@@ -643,7 +668,7 @@ def _jit_with_state(state, fn: Any = None, *, mode: str = 'native', fallback: bo
 
         setattr(fallback_wrapper, '__pyjiting_tree__', tree)
         return fallback_wrapper
-    identity = '\0'.join((fn.__module__, fn.__qualname__, fn.__code__.co_filename,
+    identity = '\0'.join((fn.__module__ or '', fn.__qualname__, fn.__code__.co_filename,
                           str(fn.__code__.co_firstlineno))).encode()
     tree.symbol = 'jit_' + hashlib.sha256(identity).hexdigest()[:16]
     tree.namespace = fn.__globals__
@@ -809,13 +834,31 @@ def explain(function):
         if message not in reasons:
             reasons.append(message)
     signatures = stats['signatures']
+    calls = sum(entry['calls'] for entry in signatures)
+    elapsed = sum(entry['execution_time_ns'] for entry in signatures)
     backend = stats['backend']
     if not signatures and backend == 'llvm':
         backend = 'failed' if reasons else 'pending'
     return {'mode': stats['mode'], 'backend': backend,
+            'compile_time_ns': stats['compile_time_ns'],
+            'average_execution_ns': elapsed // calls if calls else None,
+            'vectorized': any(entry['vectorized'] for entry in signatures),
             'reasons': tuple(reasons), 'fallback_calls': stats['fallback_calls'],
             'python_operations': tuple(sorted({op for sig in signatures for op in sig['python_operations']})),
             'signatures': signatures}
+
+
+def precompile(function, *samples):
+    """Prepare positional signatures from argument tuples without calling user code."""
+    if not hasattr(function, '__pyjiting_tree__') or not hasattr(function, 'specialize'):
+        raise TypeError('precompile requires a specializable @jit function')
+    if not all(isinstance(args, tuple) for args in samples):
+        raise TypeError('each precompile sample must be an argument tuple')
+    compiled = {}
+    for args in samples:
+        entry = function.specialize(*args)
+        compiled[entry['native_symbol']] = entry
+    return tuple(compiled.values())
 
 
 def inspect_specializations(function):

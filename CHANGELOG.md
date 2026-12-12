@@ -2,6 +2,10 @@
 
 All notable changes to Pyjiting are documented in this file.
 
+## 0.16.0
+
+- Add precompile(fn, *argument_tuples), a scalar dispatch cache and explain() metrics for compilation, successful execution and vector IR.
+
 ## 0.15.0
 
 - Inline simple non-escaping local functions with lexical captures. Keep compiled prefixes before eligible final try/with scopes and run the complete cleanup region in CPython.

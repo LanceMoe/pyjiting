@@ -75,3 +75,22 @@ def test_specialization_inspection_and_ir_query():
     assert 'define' in optimized
     assert len(entries) == 1
     assert entries[0]['native_symbol'] in unoptimized
+
+
+def test_precompile_deduplicates_signatures_without_running_user_code():
+    from pyjiting import explain, precompile
+    events = []
+
+    @jit
+    def run(value):
+        events.append(value)
+        return value + 1
+
+    entries = precompile(run, (1,), (2,), (2.0,))
+    assert len(entries) == 2 and not events
+    assert explain(run)['average_execution_ns'] is None
+    assert run(1) == 2 and run(2) == 3 and events == [1, 2]
+    assert explain(run)['average_execution_ns'] > 0
+    clear_cache(run)
+    assert run(3) == 4
+    assert inspect_specializations(run)[0]['generation'] == 1
