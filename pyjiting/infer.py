@@ -209,7 +209,7 @@ class TypeInferencer:
     def visit_Comprehension(self, node):
         if hasattr(node, 'batch'):
             iterable = node.body[1].iterable
-            if is_boxed(self.visit(iterable)):
+            if is_boxable(self.visit(iterable)):
                 node.batch_input = iterable
                 node.type = object_t
                 return node.type

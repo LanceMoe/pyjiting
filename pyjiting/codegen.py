@@ -755,42 +755,71 @@ class LLVMCodeGen:
         return self.builder.load(result_ptr)
 
     def visit_Compare(self, node):
-        left, left_ty = self.visit(node.left), node.left.type
-        if len(node.ops) == 1:
-            comparator = node.comparators[0]
-            right = self.visit(comparator)
-            common = object_t if getattr(node, 'box_pattern', False) else self._common(left_ty, comparator.type)
-            if node.type == object_t and common == object_t:
-                return self._object_call(node.ops[0], object_pointer,
-                                         [self._box(left, left_ty), self._box(right, comparator.type)])
-            matched = self._compare(node.ops[0], self.cast(left, left_ty, common),
-                                    self.cast(right, comparator.type, common), common)
-            return self.cast(self.builder.zext(matched, ir_i64), bool_t, node.type)
+        return self._logical_value(node)
 
-        end = self.new_block('compare_end')
-        false_blocks = []
-        for position, (op, comparator) in enumerate(zip(node.ops, node.comparators)):
-            right = self.visit(comparator)
-            common = object_t if getattr(node, 'box_pattern', False) else self._common(left_ty, comparator.type)
-            passed = self._compare(op, self.cast(left, left_ty, common), self.cast(right, comparator.type, common), common)
-            current = self.builder.block
-            if position == len(node.ops) - 1:
-                failed = self.new_block('compare_false')
-                self.builder.cbranch(passed, end, failed)
-                true_block = current
-                self.set_block(failed); self.builder.branch(end); false_blocks.append(failed)
-                break
-            next_block = self.new_block('compare_next')
-            failed = self.new_block('compare_false')
-            self.builder.cbranch(passed, next_block, failed)
-            self.set_block(failed); self.builder.branch(end); false_blocks.append(failed)
-            self.set_block(next_block)
-            left, left_ty = right, comparator.type
+    def _logical_value(self, node):
+        end = self.new_block('logical_end')
+        incoming = []
+
+        def accept(value, ty):
+            value = self.cast(value, ty, node.type)
+            incoming.append((value, self.builder.block))
+            self.builder.branch(end)
+
+        self._branch(node, None, None, accept)
         self.set_block(end)
-        result = self.builder.phi(ir_i64)
-        result.add_incoming(ir.Constant(ir_i64, 1), true_block)
-        for block in false_blocks: result.add_incoming(ir.Constant(ir_i64, 0), block)
-        return self.cast(result, bool_t, node.type)
+        result = self.builder.phi(to_lltype(node.type))
+        for value, block in incoming:
+            result.add_incoming(value, block)
+        return result
+
+    def _branch(self, node, yes, no, accept=None):
+        # A missing destination means the caller wants the operand itself.
+        # Route decisive operands directly so __bool__ is never repeated.
+        def route(value, ty, positive, negative):
+            if positive is not None or negative is not None:
+                condition = self.truthy(value, ty)
+                if positive is not None and negative is not None:
+                    self.builder.cbranch(condition, positive, negative)
+                    return
+                selected = self.new_block('selected')
+                self.builder.cbranch(condition, positive or selected, negative or selected)
+                self.set_block(selected)
+            assert accept is not None
+            accept(value, ty)
+
+        if isinstance(node, core.Prim) and node.fn in ('and#', 'or#'):
+            rhs = self.new_block('bool_rhs')
+            if node.fn == 'and#':
+                self._branch(node.args[0], rhs, no, accept)
+            else:
+                self._branch(node.args[0], yes, rhs, accept)
+            self.set_block(rhs)
+            self._branch(node.args[1], yes, no, accept)
+        elif isinstance(node, core.Compare):
+            left, left_ty = self.visit(node.left), node.left.type
+            for i, (op, comparator) in enumerate(zip(node.ops, node.comparators)):
+                right = self.visit(comparator)
+                common = object_t if getattr(node, 'box_pattern', False) else self._common(left_ty, comparator.type)
+                parts = [self.cast(left, left_ty, common), self.cast(right, comparator.type, common)]
+                if node.type == object_t and common == object_t:
+                    value = self._object_call(op, object_pointer, parts)
+                    ty = object_t
+                else:
+                    value = self.builder.zext(self._compare(op, parts[0], parts[1], common), ir_i64)
+                    ty = bool_t
+                if i + 1 == len(node.ops):
+                    route(value, ty, yes, no)
+                else:
+                    advance = self.new_block('compare_next')
+                    route(value, ty, advance, no)
+                    self.set_block(advance)
+                    left, left_ty = right, comparator.type
+        elif (isinstance(node, core.Prim) and node.fn == 'not#'
+              and yes is not None and no is not None):
+            self._branch(node.args[0], no, yes)
+        else:
+            route(self.visit(node), node.type, yes, no)
 
     def _common(self, left, right):
         if (is_boxed(left) or is_boxed(right) or is_tuple(left) or is_tuple(right)
@@ -812,7 +841,7 @@ class LLVMCodeGen:
                 return self._object_call('getattr', object_pointer,
                                          [self._boxed_value(node.args[0]), self._boxed_string('shape')])
             return None
-        if node.fn in ('and#', 'or#'): return self._short_circuit(node)
+        if node.fn in ('and#', 'or#'): return self._logical_value(node)
         if node.fn == 'not#':
             truth = self.truthy(self.visit(node.args[0]), node.args[0].type)
             result = self.builder.zext(self.builder.not_(truth), ir_i64)
@@ -968,19 +997,9 @@ class LLVMCodeGen:
             if exponent: base = self.builder.mul(base, base)
         return result
 
-    def _short_circuit(self, node):
-        left = self.cast(self.visit(node.args[0]), node.args[0].type, node.type)
-        rhs_block = self.new_block('bool_rhs'); end_block = self.new_block('bool_end')
-        condition = self.truthy(left, node.type)
-        lhs_block = self.builder.block
-        if node.fn == 'and#': self.builder.cbranch(condition, rhs_block, end_block)
-        else: self.builder.cbranch(condition, end_block, rhs_block)
-        self.set_block(rhs_block); right = self.cast(self.visit(node.args[1]), node.args[1].type, node.type); self.builder.branch(end_block); rhs_block = self.builder.block
-        self.set_block(end_block); phi = self.builder.phi(to_lltype(node.type)); phi.add_incoming(left, lhs_block); phi.add_incoming(right, rhs_block); return phi
-
     def visit_If(self, node):
         test_block, then_block, else_block, end_block = self.new_block('if_test'), self.new_block('if_then'), self.new_block('if_else'), self.new_block('if_end')
-        self.builder.branch(test_block); self.set_block(test_block); self.builder.cbranch(self.truthy(self.visit(node.test), node.test.type), then_block, else_block)
+        self.builder.branch(test_block); self.set_block(test_block); self._branch(node.test, then_block, else_block)
         self.set_block(then_block); self.visit(node.body);
         if not self.terminated(): self.builder.branch(end_block)
         self.set_block(else_block); self.visit(node.orelse)
@@ -991,7 +1010,7 @@ class LLVMCodeGen:
         test, body, after = self.new_block('while_test'), self.new_block('while_body'), self.new_block('while_after')
         otherwise = self.new_block('while_else') if node.orelse else after
         self.builder.branch(test); self.break_blocks.append(after); self.continue_blocks.append(test)
-        self.set_block(test); self.builder.cbranch(self.truthy(self.visit(node.test), node.test.type), body, otherwise if node.orelse else after)
+        self.set_block(test); self._branch(node.test, body, otherwise if node.orelse else after)
         self.set_block(body); self.visit(node.body)
         if not self.terminated(): self.builder.branch(test)
         self.continue_blocks.pop(); self.break_blocks.pop()
@@ -1004,8 +1023,7 @@ class LLVMCodeGen:
         yes = self.new_block('choose_true')
         no = self.new_block('choose_false')
         end = self.new_block('choose_end')
-        condition = self.truthy(self.visit(node.test), node.test.type)
-        self.builder.cbranch(condition, yes, no)
+        self._branch(node.test, yes, no)
         choices = []
         for block, expression in ((yes, node.body), (no, node.orelse)):
             self.set_block(block)
@@ -1328,7 +1346,7 @@ class LLVMCodeGen:
     def visit_Assert(self, node):
         success = self.new_block('assert_ok')
         failure = self.new_block('assert_failed')
-        self.builder.cbranch(self.truthy(self.visit(node.test), node.test.type), success, failure)
+        self._branch(node.test, success, failure)
         self.set_block(failure)
         args = [] if node.message is None else [self._boxed_value(node.message)]
         self._object_call('assert_failed', ir_void, args)

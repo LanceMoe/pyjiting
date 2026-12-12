@@ -2,6 +2,11 @@
 
 All notable changes to Pyjiting are documented in this file.
 
+## 0.11.1
+
+- Respect short circuit evaluation, rich comparison results and truth test side effects in both modes.
+- Preserve compensated float summation and generator exception boundaries for dynamic sums.
+
 ## 0.11.0
 
 - Optionally reuse verified, address-independent MCJIT objects across processes

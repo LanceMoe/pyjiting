@@ -240,7 +240,9 @@ class ASTVisitor(ast.NodeVisitor):
                         and item.func.id not in self._local_names and len(item.args) == 1 and not item.keywords
                         and isinstance(item.args[0], ast.GeneratorExp) and len(item.args[0].generators) == 1
                         and not item.args[0].generators[0].is_async):
-                    self._reductions[item.args[0]] = item.func.id
+                    generator = item.args[0]
+                    if item.func.id != 'sum' or self._can_lower_sum(generator):
+                        self._reductions[generator] = item.func.id
                 if isinstance(item, ast.Call) and isinstance(item.func, ast.Lambda):
                     signature = item.func.args
                     if (not item.keywords and not signature.defaults and not signature.kwonlyargs
@@ -610,6 +612,25 @@ class ASTVisitor(ast.NodeVisitor):
         self._temporary_count += 1
         return f'${role}.{self._temporary_count}'
 
+    def _can_lower_sum(self, node):
+        # A loop of additions doesn't implement Python's compensated float
+        # summation or the exception boundary of a generator.
+        clause = node.generators[0]
+        if not isinstance(clause.target, ast.Name):
+            return False
+        parts = [part for expr in [node.elt, *clause.ifs] for part in ast.walk(expr)]
+        if any(isinstance(p, (ast.Call, ast.comprehension)) or
+               isinstance(p, ast.Name) and p.id != clause.target.id for p in parts):
+            return False
+        if isinstance(clause.iter, ast.Name):
+            return True  # batched with the real builtin
+        return (isinstance(clause.iter, ast.Call) and isinstance(clause.iter.func, ast.Name)
+                and clause.iter.func.id == 'range' and self._is_builtin('range')
+                and all(isinstance(p, (ast.Name, ast.Load, ast.BinOp, ast.Add, ast.Sub,
+                                       ast.Mult, ast.Mod, ast.FloorDiv, ast.UnaryOp, ast.USub))
+                        or isinstance(p, ast.Constant) and type(p.value) is int
+                        for p in ast.walk(node.elt)))
+
     def _generator_reduction(self, node, operation):
         initial = core.LitInt(0, node) if operation == 'sum' else core.LitBool(operation == 'all', node)
         result = self._comprehension(node, initial, operation, [node.elt])
@@ -620,7 +641,7 @@ class ASTVisitor(ast.NodeVisitor):
         expressions = [node.elt, *clause.ifs]
         if isinstance(clause.target, ast.Name) and isinstance(clause.iter, ast.Name):
             parts = [part for expr in expressions for part in ast.walk(expr)]
-            if (any(isinstance(part, (ast.Attribute, ast.Subscript)) for part in parts)
+            if ((operation == 'sum' or any(isinstance(part, (ast.Attribute, ast.Subscript)) for part in parts))
                     and not any(isinstance(part, (ast.Call, ast.comprehension)) for part in parts)
                     and all(part.id == clause.target.id for part in parts if isinstance(part, ast.Name))):
                 import copy
