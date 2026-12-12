@@ -67,3 +67,30 @@ def test_context_cannot_close_while_compilation_state_is_active():
         context.close()
     state.compilation_states.clear()
     context.close()
+
+
+def test_bounded_parallel_map_order_failure_and_reuse():
+    from pyjiting import parallel_map
+
+    @jit
+    def f(x: int):
+        return 100 // x
+
+    assert parallel_map(f, range(1, 31), workers=3) == [100 // x for x in range(1, 31)]
+    with pytest.raises(ZeroDivisionError):
+        parallel_map(f, [3, 0, 1], workers=2)
+    assert parallel_map(f, [2, 5], workers=1) == [50, 20]
+    assert runtime_stats(f)['specializations'] == 1
+
+
+def test_context_close_during_callback_is_blocked():
+    with JITContext() as ctx:
+        def attempt():
+            assert ctx.stats()['active_calls'] == 1
+            ctx.close()
+
+        fn = ctx.from_source('def f(call): return call()')
+        with pytest.raises(RuntimeError, match='calls are active'):
+            fn(attempt)
+        assert ctx.stats()['active_calls'] == 0
+        assert fn(lambda: 7) == 7

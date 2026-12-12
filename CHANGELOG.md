@@ -2,6 +2,10 @@
 
 All notable changes to Pyjiting are documented in this file.
 
+## 0.17.0
+
+- Provide ordered, bounded parallel_map for independent JIT calls. Prevent a context from closing during active execution or callbacks.
+
 ## 0.16.0
 
 - Add precompile(fn, *argument_tuples), a scalar dispatch cache and explain() metrics for compilation, successful execution and vector IR.

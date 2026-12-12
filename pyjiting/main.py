@@ -73,6 +73,7 @@ class RuntimeState:
         self.max_specializations = max_specializations
         self.max_modules = max_modules
         self.closed = False
+        self.active_calls = 0
         self.registered_functions = []
         self.target_machine = llvm.Target.from_default_triple().create_target_machine()
         self.engine = llvm.create_mcjit_compiler(llvm.parse_assembly(''), self.target_machine)
@@ -487,6 +488,23 @@ def emit_fallback_warning(policy, warned, function, error, *, stacklevel):
     return warned or policy != 'ignore'
 
 
+def _protect_context(state, function):
+    if state is default_runtime:
+        return function
+
+    @functools.wraps(function)
+    def protected(*args, **kwargs):
+        with state.cache_lock:
+            state.ensure_open()
+            state.active_calls += 1
+        try:
+            return function(*args, **kwargs)
+        finally:
+            with state.cache_lock:
+                state.active_calls -= 1
+    return protected
+
+
 def _wrapper_for_tree(tree, fn, fallback=False, max_specializations=DEFAULT_MAX_SPECIALIZATIONS,
                       fallback_warning='once'):
     validate_specialization_limit(max_specializations)
@@ -622,7 +640,7 @@ def _wrapper_for_tree(tree, fn, fallback=False, max_specializations=DEFAULT_MAX_
     wrapper.specialize = specialize
     wrapper.warmup = specialize
     wrapper.__pyjiting_normalize_args__ = normalize_args
-    return wrapper
+    return _protect_context(state, wrapper)
 
 
 def _jit_with_state(state, fn: Any = None, *, mode: str = 'native', fallback: bool = False,
@@ -667,7 +685,7 @@ def _jit_with_state(state, fn: Any = None, *, mode: str = 'native', fallback: bo
             return result
 
         setattr(fallback_wrapper, '__pyjiting_tree__', tree)
-        return fallback_wrapper
+        return _protect_context(state, fallback_wrapper)
     identity = '\0'.join((fn.__module__ or '', fn.__qualname__, fn.__code__.co_filename,
                           str(fn.__code__.co_firstlineno))).encode()
     tree.symbol = 'jit_' + hashlib.sha256(identity).hexdigest()[:16]
@@ -913,6 +931,7 @@ class JITContext:
                 'specializations': len(self._state.function_cache),
                 'retained_modules': len(self._state.retained_modules),
                 'closed': self._state.closed,
+                'active_calls': self._state.active_calls,
                 **self._state.runtime_counters,
             }
 
@@ -920,6 +939,8 @@ class JITContext:
         with self._state.cache_lock:
             if self._state.compilation_states:
                 raise RuntimeError('cannot close a JIT context while compilation is active')
+            if self._state.active_calls:
+                raise RuntimeError('cannot close a JIT context while calls are active')
             self._state.closed = True
             self._state.function_cache.clear()
             self._state.function_signatures.clear()
