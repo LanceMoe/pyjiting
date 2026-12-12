@@ -3,6 +3,8 @@
 import builtins
 import ctypes
 import operator
+
+import numpy as np
 from types import FunctionType
 from typing import Any
 
@@ -199,7 +201,8 @@ _operations = {
     **OBJECT_CONSTRUCTORS, **OBJECT_CLASS_METHODS, **OBJECT_BUILTINS,
     **_primitives,
     **{f'inplace:{name}': function for name, function in _inplace_primitives.items()},
-    'none': lambda: None, 'scalar': lambda kind, value: kind(value),
+    'none': lambda: None, 'uint64': lambda value: np.uint64(value & ((1 << 64) - 1)),
+    'scalar': lambda dtype, value: np.dtype(dtype).type(value),
     'getitem': operator.getitem, 'setitem': operator.setitem, 'delitem': operator.delitem,
     'list': list, 'len': len, 'bool': bool,
     'append': list.append, 'extend': list.extend, 'unpack': _unpack,

@@ -384,6 +384,14 @@ class TypeInferencer:
             self._coerce(self.visit(node.indices[0]), int64_t, node.indices[0]); node.type = int64_t; return node.type
         if not is_array(value_ty): raise InferError('subscript requires an array', node.value)
         for index in node.indices: self._coerce(self.visit(index), int64_t, index)
+        node.scalar_dtype = None
+        if value_ty.ndim is not None and (value_ty.storage == 'u8' or not node.numeric_use):
+            # Keep the original scalar at Python boundaries, including aliases,
+            # tuple elements, method receivers and arguments to arbitrary calls.
+            node.scalar_dtype = value_ty.storage or {
+                int32_t: 'i4', int64_t: 'i8', float32_t: 'f4', double64_t: 'f8'}[value_ty.b]
+            node.type = object_t
+            return node.type
         node.type = value_ty.b; return node.type
 
     def _bitwise_type(self, left, right, node):
@@ -392,6 +400,10 @@ class TypeInferencer:
         return bool_t if left == right == bool_t else promote_numeric(left, right)
 
     def visit_Prim(self, node):
+        if node.fn in core.ARITHMETIC_OPS | core.BITWISE_OPS | {'neg#', 'pos#', 'not#'}:
+            for arg in node.args:
+                if isinstance(arg, core.Index):
+                    arg.numeric_use = True
         if node.fn == 'shape#':
             actual = self.visit(node.args[0])
             if is_boxed(actual):
@@ -525,6 +537,9 @@ class TypeInferencer:
             self.env = body_env
             return
         merged = before.copy()
+        conditional = body_env.keys() ^ else_env.keys()
+        self.loop_locals.update(conditional)
+        merged.update(dict.fromkeys(conditional, object_t))
         for name in body_env.keys() & else_env.keys():
             left, right = body_env[name], else_env[name]
             common = self._join(left, right)
@@ -576,7 +591,7 @@ class TypeInferencer:
     def visit_ForEach(self, node):
         iterable = self.visit(node.iterable)
         if is_array(iterable):
-            node.row_iteration = iterable.ndim not in (None, 1)
+            node.row_iteration = iterable.ndim not in (None, 1) or iterable.storage == 'u8'
             item_type = object_t if node.row_iteration else iterable.b
         elif is_string(iterable): item_type = str_t
         elif is_boxed(iterable) or is_tuple(iterable): item_type = object_t
@@ -628,15 +643,6 @@ class TypeInferencer:
 
     def visit_Return(self, node):
         value_ty = void_t if node.value is None else self.visit(node.value)
-        if (isinstance(node.value, core.Index) and is_array(node.value.value.type)
-                and node.value.value.type.ndim is not None and not node.value.boxed
-                and self.return_annotation is None):
-            # A scalar escaping directly to Python carries the original NumPy dtype.
-            import numpy as np
-            array = node.value.value.type
-            dtype = array.storage or {int32_t: 'i4', int64_t: 'i8', float32_t: 'f4', double64_t: 'f8'}[array.b]
-            node.scalar_type = np.dtype(dtype).type
-            value_ty = object_t
         if self.return_annotation and is_numeric(self.return_annotation) and is_numeric(value_ty):
             value_ty = self._coerce(value_ty, self.return_annotation, node)
         if self.return_annotation == object_t or contains_array(value_ty):
@@ -702,6 +708,8 @@ class TypeInferencer:
             element = arg_types[0].b
             if node.fn.id in ('any', 'all'):
                 node.type = bool_t
+            elif arg_types[0].storage == 'u8':
+                node.type = object_t
             elif element in (int32_t, bool_t):
                 node.type = int64_t
             elif element == float32_t:

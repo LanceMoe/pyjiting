@@ -58,3 +58,25 @@ def test_numpy_narrow_writes_validate_range():
         with pytest.raises(OverflowError):
             put(a, 2**40)
         assert a[0] == 4
+
+
+@pytest.mark.parametrize('dtype', ['?', 'i1', 'i2', 'i4', 'i8', 'u1', 'u2', 'u4', 'u8', 'f4', 'f8'])
+def test_numpy_scalar_escape_paths(dtype):
+    values = np.array([1, 0], dtype=dtype)
+    fetch = jit_from_source('''
+        def fetch(a):
+            x = a[0]
+            return x, a[1], x.dtype, a[0].item()
+    ''')
+    first, second, kind, item = fetch(values)
+    assert type(first) is type(second) is values.dtype.type
+    assert kind == values.dtype and first == values[0] and second == values[1]
+    assert type(item) is type(values[0].item()) and item == values[0].item()
+
+
+def test_unsigned_high_bit_and_native_sum():
+    total = jit_from_source('def total(a): return sum(a)')
+    values = np.array([2**63 + 7, 3], dtype='u8')[::-1]
+    assert total(values) == values.sum() and type(total(values)) is np.uint64
+    assert 'add i64' in get_llvm_ir(total, values)
+    assert jit_from_source('def f(a): return a[-1] > 0')(values)

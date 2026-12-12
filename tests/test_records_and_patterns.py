@@ -161,7 +161,8 @@ def test_inference_uses_only_reachable_branch_environments():
     ''')
     assert f(True) == 0 and f(False) == 5
     invalid = jit_from_source('def invalid(x):\n    if x: y = 2\n    return y')
-    with pytest.raises(InferError, match='unknown variable'):
+    assert invalid(True) == 2
+    with pytest.raises(UnboundLocalError, match='y'):
         invalid(False)
 
 
@@ -174,3 +175,16 @@ def test_constraint_substitution_preserves_classes_and_rejects_cycles():
     assert unify(variable, variable) == {}
     with pytest.raises(InfiniteType):
         unify(variable, generic)
+
+
+def test_match_capture_outlives_the_case():
+    fn = jit_from_source('''
+        def f(x):
+            match x:
+                case [a, b]: pass
+                case _: return 0
+            return a + b
+    ''')
+    assert fn([7, 8]) == 15
+    assert fn([]) == 0
+    assert runtime_stats(fn)['backend'] == 'llvm'

@@ -544,7 +544,7 @@ class LLVMCodeGen:
     def _array_load(self, metadata, address):
         value = self.builder.load(address, align=1)
         storage = metadata['storage']
-        if not storage:
+        if not storage or storage == 'u8':
             return value
         if storage[0] == 'b':
             value = self.builder.icmp_unsigned('!=', value, ir.Constant(value.type, 0))
@@ -595,7 +595,12 @@ class LLVMCodeGen:
             self.guard(self.builder.and_(lower_ok, upper_ok), ERROR_INDEX_OUT_OF_BOUNDS)
             return self.builder.load(self.builder.gep(shape, [index]))
         address, _ = self._index_address(node.value, node.indices)
-        return self._array_load(self.arrays[node.value.id], address)
+        item = self._array_load(self.arrays[node.value.id], address)
+        if node.scalar_dtype == 'u8':
+            return self._object_call('uint64', object_pointer, [item])
+        if node.scalar_dtype:
+            return self._object_call('scalar', object_pointer, [self._literal_object(node.scalar_dtype), item])
+        return item
 
     def visit_Assign(self, node):
         value = self.visit(node.value); value = self.cast(value, node.value.type, node.type)
@@ -1148,9 +1153,6 @@ class LLVMCodeGen:
         if self.return_type != void_t:
             if node.value is None:
                 result = self._object_call('none', object_pointer, [])
-            elif hasattr(node, 'scalar_type'):
-                result = self._object_call('scalar', object_pointer,
-                                           [self._literal_object(node.scalar_type), self._boxed_value(node.value)])
             else:
                 result = self.cast(self.visit(node.value), node.value.type, self.return_type)
             self.builder.store(result, self.return_slot)
@@ -1388,7 +1390,8 @@ class LLVMCodeGen:
         if not isinstance(argument, core.Var) or argument.id not in self.arrays:
             raise CodegenError(f'{operation} only supports parameter arrays', argument)
         metadata = self.arrays[argument.id]
-        result_type = to_lltype(node.type)
+        unsigned = operation == 'sum' and metadata['storage'] == 'u8'
+        result_type = ir_i64 if unsigned else to_lltype(node.type)
         initial = 1 if operation == 'all' else 0
         initial_value = ir.Constant(result_type, float(initial) if is_float(node.type) else initial)
         result_ptr = self.builder.alloca(result_type, name=f'{operation}_result_{self.counter}')
@@ -1468,7 +1471,7 @@ class LLVMCodeGen:
         address = self._array_element_address(metadata, selected_offset)
         element = self._array_load(metadata, address)
         if operation == 'sum':
-            widened = self.cast(element, metadata['element'], node.type)
+            widened = element if unsigned else self.cast(element, metadata['element'], node.type)
             current = self.builder.load(result_ptr)
             updated = self.builder.fadd(current, widened) if is_float(node.type) else self.builder.add(current, widened)
         else:
@@ -1479,7 +1482,10 @@ class LLVMCodeGen:
         self.builder.store(self.builder.add(index, ir.Constant(ir_i64, 1)), index_ptr)
         self.builder.branch(test)
         self.set_block(after)
-        return self.builder.load(result_ptr)
+        result = self.builder.load(result_ptr)
+        if unsigned:
+            return self._object_call('uint64', object_pointer, [result])
+        return result
 
     def _runtime_call(self, name, return_type, arg_types, args):
         self.python_operations.add(f'string:{name}')

@@ -282,7 +282,8 @@ class Prim(Node):
 
 
 class Index(Subscript):
-    pass
+    numeric_use = False
+    scalar_dtype = None
 
 
 class Slice(Node):

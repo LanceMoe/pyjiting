@@ -32,7 +32,7 @@ ARRAY_F_CONTIGUOUS = 1 << 3
 
 
 _scalar_ctypes = {1: ctypes.c_int8, 8: ctypes.c_int8, 16: ctypes.c_int16, 32: ctypes.c_int32, 64: ctypes.c_int64}
-_array_dtypes = frozenset(map(np.dtype, ('bool', 'int8', 'uint8', 'int16', 'uint16', 'uint32',
+_array_dtypes = frozenset(map(np.dtype, ('bool', 'int8', 'uint8', 'int16', 'uint16', 'uint32', 'uint64',
                                           'int32', 'int64', 'float32', 'float64')))
 _tuple_ctypes = {}
 

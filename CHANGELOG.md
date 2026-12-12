@@ -2,6 +2,11 @@
 
 All notable changes to Pyjiting are documented in this file.
 
+## 0.12.0
+
+- Preserve NumPy scalar dtypes across locals, attributes, calls and containers. Support uint64 loads and native modular array sums.
+- Track partially initialized locals across conditional and match blocks and raise UnboundLocalError only on an unbound read.
+
 ## 0.11.1
 
 - Respect short circuit evaluation, rich comparison results and truth test side effects in both modes.

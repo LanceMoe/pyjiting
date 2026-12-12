@@ -122,7 +122,7 @@ class _UnsupportedType(TypeError):
 _ARRAY_ELEMENTS = {np.dtype(name): element for name, element in (
     ('int32', int32_t), ('int64', int64_t), ('float32', float32_t), ('float64', double64_t),
     ('bool', bool_t), ('int8', int64_t), ('int16', int64_t), ('uint8', int64_t),
-    ('uint16', int64_t), ('uint32', int64_t))}
+    ('uint16', int64_t), ('uint32', int64_t), ('uint64', int64_t))}
 
 
 def arg_pytype(arg, annotation=None):
