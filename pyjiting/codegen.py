@@ -14,7 +14,7 @@ from .intrinsics import (MATH_INTRINSICS, STRING_INTRINSICS, STRING_PREDICATES,
 from .object_runtime import callback_address as object_callback_address
 from .ll_types import mangler, wrap_type
 from .registry import get as get_registered, keep_callback, record_callback
-from .types import (PYTHON_TYPES, TupleType, bool_t, double64_t, float32_t, int32_t, int64_t,
+from .types import (PYTHON_TYPES, InstanceType, TupleType, bool_t, double64_t, float32_t, int32_t, int64_t,
                     is_array, is_boxable, is_boxed, is_float, is_integer, is_string, is_tuple,
                     none_t, object_t, shape_t, str_t, tuple_t, void_t)
 from .string_runtime import (StringPointer, allocation_address, callback_address,
@@ -133,6 +133,9 @@ class LLVMCodeGen:
         if source == target: return value
         target_ll = to_lltype(target)
         if target == object_t: return self._box(value, source)
+        if isinstance(target, InstanceType):
+            return self._object_call('require_type', object_pointer,
+                                     [self._box(value, source), self._literal_object(target.cls)])
         if target == tuple_t and is_tuple(source): return self._box(value, source)
         if is_tuple(target) and source in (tuple_t, object_t):
             return self._unbox_tuple(value, target)
@@ -716,7 +719,8 @@ class LLVMCodeGen:
         left, left_ty = self.visit(node.left), node.left.type
         if len(node.ops) == 1:
             comparator = node.comparators[0]
-            right = self.visit(comparator); common = self._common(left_ty, comparator.type)
+            right = self.visit(comparator)
+            common = object_t if getattr(node, 'box_pattern', False) else self._common(left_ty, comparator.type)
             if node.type == object_t and common == object_t:
                 return self._object_call(node.ops[0], object_pointer,
                                          [self._box(left, left_ty), self._box(right, comparator.type)])
@@ -1263,7 +1267,30 @@ class LLVMCodeGen:
 
     def visit_Attribute(self, node):
         value = self._boxed_value(node.value)
-        return self._object_call('getattr', object_pointer, [value, self._boxed_string(node.name)])
+        result = self._object_call('getattr', object_pointer, [value, self._literal_object(node.name)])
+        return self.cast(result, object_t, node.type)
+
+    def visit_StoreAttribute(self, node):
+        name = self._literal_object(node.name)
+        if node.op is None:
+            result = self._boxed_value(node.rhs)
+            owner = self._boxed_value(node.value)
+        else:
+            owner = self._boxed_value(node.value)
+            current = self._object_call('getattr', object_pointer, [owner, name])
+            rhs = self._boxed_value(node.rhs)
+            result = self._object_call(f'inplace:{node.op}', object_pointer, [current, rhs])
+        self._object_call('setattr', ir_void, [owner, name, result])
+
+    def visit_Assert(self, node):
+        success = self.new_block('assert_ok')
+        failure = self.new_block('assert_failed')
+        self.builder.cbranch(self.truthy(self.visit(node.test), node.test.type), success, failure)
+        self.set_block(failure)
+        args = [] if node.message is None else [self._boxed_value(node.message)]
+        self._object_call('assert_failed', ir_void, args)
+        self.builder.branch(self.exit_block)
+        self.set_block(success)
 
     def _math_intrinsic(self, name, value):
         infinity = ir.Constant(ir_f64, float('inf'))

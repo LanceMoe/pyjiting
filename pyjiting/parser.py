@@ -14,8 +14,9 @@ from .intrinsics import (DICT_METHODS, FRAME_BUILTINS, FUNCTION_INTRINSICS, LIST
                          MATH_CONSTANTS, MATH_FUNCTIONS, OBJECT_BUILTINS,
                          OBJECT_CLASS_METHODS, OBJECT_CONSTRUCTORS, OBJECT_METHODS,
                          SET_METHODS)
-from .types import (BOXED_TYPES, TupleType, bool_t, dict_t, double64_t, float32_t, frozenset_t,
-                    int32_t, int64_t, list_t, none_t, object_t, set_t, str_t, tuple_t, void_t)
+from .types import (BOXED_TYPES, InstanceType, TupleType, bool_t, dict_t, double64_t, float32_t,
+                    frozenset_t, int32_t, int64_t, list_t, none_t, object_t, set_t, str_t,
+                    tuple_t, user_class, void_t)
 
 
 _CONTAINER_HINTS = {
@@ -25,9 +26,9 @@ _CONTAINER_HINTS = {
 _BOXED_METHODS = LIST_METHODS | SET_METHODS | DICT_METHODS
 _TYPE_NAMES = {kind.__name__: kind for kind in (*BOXED_TYPES, int, float, bool, str, object)}
 _PYTHON_STATEMENTS = (
-    ast.Assert, ast.AsyncFor, ast.AsyncFunctionDef, ast.AsyncWith, ast.Await,
+    ast.AsyncFor, ast.AsyncFunctionDef, ast.AsyncWith, ast.Await,
     ast.ClassDef, ast.FunctionDef, ast.GeneratorExp, ast.Global, ast.Import,
-    ast.ImportFrom, ast.Lambda, ast.Match, ast.NamedExpr, ast.Nonlocal, ast.Raise, ast.Try,
+    ast.ImportFrom, ast.Lambda, ast.NamedExpr, ast.Nonlocal, ast.Raise, ast.Try,
     ast.TryStar, ast.TypeAlias, ast.With, ast.Yield, ast.YieldFrom,
 )
 
@@ -51,6 +52,8 @@ def get_type_hint(annotation):
         return str_t
     if annotation is object or annotation is typing.Any:
         return object_t
+    if user_class(annotation):
+        return InstanceType(annotation)
     origin = typing.get_origin(annotation)
     for python_type, container_type in BOXED_TYPES.items():
         if annotation is python_type or origin is python_type and origin is not tuple:
@@ -209,8 +212,9 @@ class ASTVisitor(ast.NodeVisitor):
                     python_features.add(item.id)
                 elif isinstance(item, (ast.Attribute, ast.Name)) and isinstance(item.ctx, ast.Del):
                     python_features.add('del name or attribute')
-                elif isinstance(item, ast.Attribute) and isinstance(item.ctx, ast.Store):
-                    python_features.add('attribute assignment')
+                elif isinstance(item, ast.Match) and not all(
+                        self._literal_pattern(case.pattern) for case in item.cases):
+                    python_features.add('Match')
                 elif isinstance(item, ast.AnnAssign) and item.value is None:
                     python_features.add('annotation without a value')
         if python_features:
@@ -225,14 +229,14 @@ class ASTVisitor(ast.NodeVisitor):
             annotation = self._evaluated_annotations.get(arg.arg, arg.annotation)
             if arg.annotation is not None and annotation is None:
                 annotation = type(None)
-            hint = get_type_hint(annotation)
+            hint = self._annotation(annotation)
             if arg.annotation is not None and hint is None and not is_dynamic_array_annotation(annotation):
                 raise CompileError(f'unsupported annotation for {arg.arg}', arg.annotation)
             args.append(core.Var(arg.arg, hint, arg))
         return_annotation = self._evaluated_annotations.get('return', node.returns)
         if node.returns is not None and return_annotation is None:
             return_annotation = type(None)
-        hint = get_type_hint(return_annotation)
+        hint = self._annotation(return_annotation)
         if is_dynamic_array_annotation(return_annotation):
             hint = object_t
         if node.returns is not None and hint is None:
@@ -241,6 +245,55 @@ class ASTVisitor(ast.NodeVisitor):
                             void_t if hint == none_t else hint, node)
         function.direct_positional_count = self._direct_positional_count
         return function
+
+    def _annotation(self, annotation):
+        name = annotation.id if isinstance(annotation, ast.Name) else annotation
+        if isinstance(name, str) and user_class(self._namespace.get(name)):
+            return InstanceType(self._namespace[name])
+        return get_type_hint(annotation)
+
+    def _literal_pattern(self, pattern):
+        if isinstance(pattern, ast.MatchAs):
+            return pattern.name is None and pattern.pattern is None
+        if isinstance(pattern, ast.MatchOr):
+            return all(self._literal_pattern(p) for p in pattern.patterns)
+        return isinstance(pattern, (ast.MatchValue, ast.MatchSingleton))
+
+    def _pattern_condition(self, subject, pattern):
+        if isinstance(pattern, ast.MatchAs):
+            return core.LitBool(True, pattern)
+        if isinstance(pattern, ast.MatchOr):
+            conditions = [self._pattern_condition(subject, p) for p in pattern.patterns]
+            result = conditions[0]
+            for condition in conditions[1:]:
+                result = core.Prim('or#', [result, condition], pattern)
+            return result
+        value = core.Var(subject, source=pattern)
+        if isinstance(pattern, ast.MatchSingleton):
+            return core.Compare(value, ['is#'], [core.LitObject(pattern.value, pattern)], pattern)
+        condition = core.Compare(value, ['eq#'], [self.visit(pattern.value)], pattern)
+        condition.literal_pattern = True
+        return condition
+
+    def visit_Match(self, node):
+        subject = self._temporary('subject')
+        assign = core.Assign(subject, self.visit(node.subject), source=node)
+        otherwise = []
+        for case in reversed(node.cases):
+            body = [self.visit(stmt) for stmt in case.body]
+            if isinstance(case.pattern, ast.MatchAs) and case.guard is None:
+                otherwise = body
+                continue
+            test = self._pattern_condition(subject, case.pattern)
+            if case.guard is not None:
+                test = core.Prim('and#', [test, self.visit(case.guard)], case.pattern)
+            otherwise = [core.If(test, body, otherwise, case.pattern)]
+        return [assign, *otherwise]
+
+    def visit_Assert(self, node):
+        if not __debug__:
+            return core.Noop(node)
+        return core.Assert(self.visit(node.test), self.visit(node.msg) if node.msg else None, node)
 
     def _literal(self, value, node):
         try:
@@ -316,6 +369,8 @@ class ASTVisitor(ast.NodeVisitor):
         return core.Return(self.visit(node.value), node)
 
     def _assign_target(self, target, value, annotation, node):
+        if isinstance(target, ast.Attribute):
+            return core.StoreAttribute(self.visit(target.value), target.attr, value, node)
         if isinstance(target, ast.Name): return core.Assign(target.id, value, annotation, node)
         if isinstance(target, (ast.Tuple, ast.List)):
             if annotation is not None: raise CompileError('unpacking annotations are not supported', target)
@@ -347,7 +402,7 @@ class ASTVisitor(ast.NodeVisitor):
 
     def visit_AnnAssign(self, node):
         if node.value is None: raise CompileError('annotation without a value is not supported', node)
-        hint = get_type_hint(node.annotation)
+        hint = self._annotation(node.annotation)
         if hint is None: raise CompileError('unsupported variable annotation', node.annotation)
         return self._assign_target(node.target, self.visit(node.value), hint, node)
 
@@ -362,6 +417,9 @@ class ASTVisitor(ast.NodeVisitor):
         if isinstance(node.target, ast.Subscript):
             value, indices = self._subscript_parts(node.target)
             return core.AugStoreIndex(value, indices, opname, self.visit(node.value), node.target)
+        if isinstance(node.target, ast.Attribute):
+            return core.StoreAttribute(self.visit(node.target.value), node.target.attr,
+                                       self.visit(node.value), node, opname)
         raise CompileError('unsupported augmented assignment target', node.target)
 
     def visit_Delete(self, node):
@@ -555,7 +613,7 @@ class ASTVisitor(ast.NodeVisitor):
         if name in self._local_names or name in self._comp_locals:
             return core.Invoke(self.visit(node.func), args, names, values, node)
         binding = self._bindings.get(name, self._namespace.get(name))
-        if (name in self._imports or isinstance(binding, np.ufunc)
+        if (name in self._imports or user_class(binding) or isinstance(binding, np.ufunc)
                 or getattr(binding, '__module__', None) == 'numpy'):
             return core.Invoke(core.Global(name, node.func), args, names, values, node)
         if name in FUNCTION_INTRINSICS:

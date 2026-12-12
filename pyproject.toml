@@ -55,6 +55,9 @@ exclude = [
 [tool.hatch.version]
 path = "pyjiting/__init__.py"
 
+[tool.uv]
+cache-keys = [{ file = "pyproject.toml" }, { file = "pyjiting/__init__.py" }]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-ra"

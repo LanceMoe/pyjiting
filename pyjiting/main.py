@@ -30,8 +30,8 @@ from .registry import (callback_count, callback_stats as registered_callback_sta
                        get as get_registered, register, unregister,
                        registration_id, signatures)
 from .string_runtime import callback_stats, literal_count
-from .types import (BOXED_TYPES, TupleType, bool_t, contains_array, double64_t, float32_t,
-                    int32_t, int64_t, make_array_type, object_t, str_t, tuple_t)
+from .types import (BOXED_TYPES, InstanceType, TupleType, bool_t, contains_array, double64_t, float32_t,
+                    int32_t, int64_t, make_array_type, object_t, str_t, tuple_t, user_class)
 
 
 DEFAULT_MAX_SPECIALIZATIONS = 64
@@ -116,6 +116,10 @@ class _UnsupportedType(TypeError):
 def arg_pytype(arg, annotation=None):
     if annotation == object_t:
         return object_t
+    if isinstance(annotation, InstanceType):
+        if not isinstance(arg, annotation.cls):
+            raise _UnsupportedType(f'expected {annotation.cls.__name__}, got {type(arg).__name__}')
+        return annotation
     if isinstance(arg, tuple):
         if annotation == tuple_t or type(arg) is not tuple:
             return tuple_t
@@ -142,6 +146,7 @@ def arg_pytype(arg, annotation=None):
     for kind, core_type in BOXED_TYPES.items():
         if isinstance(arg, kind):
             return core_type
+    if user_class(type(arg)): return InstanceType(type(arg))
     if callable(arg) or isinstance(arg, (Iterator, Mapping, MappingView)): return object_t
     raise _UnsupportedType(f'Unsupported type: {type(arg).__name__}')
 

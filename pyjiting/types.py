@@ -42,6 +42,27 @@ class BaseType(Type):
         return self.s
 
 
+class InstanceType(Type):
+    """A Python object specialized by class identity without assuming a C layout."""
+
+    def __init__(self, cls):
+        self.cls = cls
+
+    def __hash__(self):
+        return id(self.cls)
+
+    def __eq__(self, other):
+        return isinstance(other, InstanceType) and self.cls is other.cls
+
+    def __str__(self):
+        return f'Instance[{self.cls.__module__}.{self.cls.__qualname__}]'
+
+
+def user_class(cls):
+    return isinstance(cls, type) and cls.__module__.split('.')[0] not in (
+        'builtins', 'numpy', 'typing', 'collections', 'types')
+
+
 class GenericType(Type):
     def __init__(self, a, b):
         self.a = a
@@ -79,7 +100,7 @@ class TupleType(Type):
         return 'Tuple[' + ', '.join(map(str, self.elements)) + ']'
 
 
-CoreType = Union[GenericType, BaseType, FuncType, TupleType, VarType]
+CoreType = Union[GenericType, BaseType, FuncType, TupleType, VarType, InstanceType]
 
 int32_t = BaseType('Int32')
 int64_t = BaseType('Int64')
@@ -130,12 +151,12 @@ float32_array_t = make_array_type(float32_t)
 
 def ftv(x) -> set:
     # ftv: free type variables
-    if isinstance(x, BaseType):
+    if isinstance(x, (BaseType, InstanceType)):
         return set()
     elif isinstance(x, GenericType):
         return ftv(x.a) | ftv(x.b)
     elif isinstance(x, FuncType):
-        return reduce(set.union, set(map(ftv, x.args))) | ftv(x.return_type)
+        return reduce(set.union, map(ftv, x.args), ftv(x.return_type))
     elif isinstance(x, TupleType):
         return reduce(set.union, map(ftv, x.elements), set())
     elif isinstance(x, VarType):
@@ -178,7 +199,7 @@ def is_string(ty):
 
 
 def is_boxed(ty):
-    return ty in BOXED_CORE_TYPES
+    return isinstance(ty, InstanceType) or ty in BOXED_CORE_TYPES
 
 
 def is_boxable(ty):

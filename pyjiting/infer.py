@@ -5,7 +5,7 @@ from .errors import InferError
 from .intrinsics import (LIST_INTEGER_METHODS, LIST_RETURNING_METHODS, MATH_INTRINSICS, SET_RETURNING_METHODS,
                          OBJECT_BUILTINS, OBJECT_CONSTRUCTORS, STRING_INTRINSICS,
                          STRING_PREDICATES, STRING_TRANSFORMS)
-from .types import (BOXED_TYPES, FuncType, TupleType, bool_t, bytearray_t, bytes_t, can_widen,
+from .types import (BOXED_TYPES, FuncType, InstanceType, TupleType, bool_t, bytearray_t, bytes_t, can_widen,
                     complex_t, contains_array, dict_t,
                     double64_t, float32_t, int32_t, int64_t, is_array, is_integer,
                     is_boxable, is_boxed, is_numeric, is_string, is_truthy_type, is_tuple,
@@ -46,6 +46,9 @@ class TypeInferencer:
 
     def _coerce(self, actual, expected, node):
         if actual == expected: return expected
+        if isinstance(actual, InstanceType) and isinstance(expected, InstanceType):
+            if issubclass(actual.cls, expected.cls):
+                return expected
         if can_widen(actual, expected): return expected
         if expected == void_t and actual == none_t: return expected
         if expected == object_t and actual == void_t: return expected
@@ -453,6 +456,10 @@ class TypeInferencer:
                 left = right
                 continue
             if not (is_string(left) and is_string(right)) and promote_numeric(left, right) is None:
+                if getattr(node, 'literal_pattern', False):
+                    node.box_pattern = True
+                    node.type = object_t
+                    return node.type
                 raise InferError(f'{op} requires comparable values of compatible types', node)
             left = right
         node.type = object_t if boxed_comparison else bool_t
@@ -466,6 +473,12 @@ class TypeInferencer:
         body_env = self.env.copy(); self.env = before.copy()
         for stmt in node.orelse: self._visit_statement(stmt)
         else_env = self.env.copy()
+        if self._always_returns(node.body):
+            self.env = else_env
+            return
+        if self._always_returns(node.orelse):
+            self.env = body_env
+            return
         merged = before.copy()
         for name in body_env.keys() & else_env.keys():
             left, right = body_env[name], else_env[name]
@@ -715,7 +728,31 @@ class TypeInferencer:
         if not is_boxable(value_type):
             raise InferError(f'{node.name} requires a Python object', node.value)
         node.type = object_t
+        if isinstance(value_type, InstanceType):
+            # Only use explicit scalar declarations, never sample a property
+            # during inference or bake the current field value into the IR.
+            for cls in value_type.cls.__mro__:
+                fields = vars(cls).get('__annotations__', {})
+                if node.name in fields:
+                    hint = fields[node.name]
+                    for kind, scalar in ((int, int64_t), (float, double64_t),
+                                         (bool, bool_t), (str, str_t)):
+                        if hint is kind or isinstance(hint, str) and hint == kind.__name__:
+                            node.type = scalar
+                    break
         return node.type
+
+    def visit_StoreAttribute(self, node):
+        self._boxed_types([self.visit(node.value), self.visit(node.rhs)], node)
+        return void_t
+
+    def visit_Assert(self, node):
+        test = self.visit(node.test)
+        if not is_truthy_type(test):
+            raise InferError(f'cannot use {test} as an assertion', node)
+        if node.message is not None:
+            self._boxed_types([self.visit(node.message)], node.message)
+        return void_t
 
     def visit_Expr(self, node): return self.visit(node.value)
     def visit_Noop(self, node): return void_t

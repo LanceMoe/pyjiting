@@ -65,7 +65,7 @@ Pyjiting compiles a function to native code when it is first called. A function 
 | Sets | `set` and `frozenset`, displays and comprehensions, iteration, algebra, comparisons, and standard methods | `tests/test_set.py` |
 | Dictionaries | Displays with `**`, comprehensions, `dict()`, key access and updates, live views, merge operators, and standard methods | `tests/test_dict.py` |
 | Arrays | Four numeric ndarray dtypes; checked indexing, strided multidimensional access, one-dimensional iteration, and multidimensional scalar `sum`/`any`/`all` reductions | `tests/test_array.py`, `tests/test_extensions.py`, `tests/test_numeric_phase3.py` |
-| Python syntax | f-strings, keyword and variadic calls, and a CPython backend for generators, exception handling, context managers, pattern matching, async functions and closures | `tests/test_python_syntax.py` |
+| Python syntax | f-strings, keyword and variadic calls, and a CPython backend for generators, exception handling, context managers, structural pattern matching, async functions and closures | `tests/test_python_syntax.py` |
 | Built-in functions | `round`, `pow`, `min`/`max`, `sorted`, `map`, `filter`, `zip` and more through the Python runtime, plus native numerical and string intrinsics | `tests/test_python_builtins.py`, `tests/test_numeric_phase3.py` |
 | Constants | Immutable scalar/string globals and closure values captured when `@jit` is applied | `tests/test_numeric_phase3.py` |
 | Annotations and callbacks | Scalar/string annotations, deferred `np.ndarray` dtype specialization, and persistent annotated `@reg` callbacks | `tests/test_parser.py`, `tests/test_reg_callback.py`, `tests/test_extensions.py` |
@@ -104,7 +104,9 @@ Each specialization is keyed by its decorated compilation-unit identity and argu
 
 F-strings run inside LLVM functions and use Python's formatting protocol for conversions and nested format specifications. Common builtins such as `round`, `pow`, `bin`, `oct`, `hex`, `ascii`, `callable`, `getattr`, `hasattr`, `map`, `filter` and `print` use the Python object runtime. `min` and `max` accept `key` and `default`, `sorted` accepts `key` and `reverse`, and `zip` accepts `strict`.
 
-Functions containing generator expressions, `yield` or `yield from`, `try`/`except`/`finally`, `with`, `match`, async syntax, nested definitions, lambdas, or direct uses of frame-dependent builtins such as `locals()` use CPython for the entire function. They work with the normal JIT entry points and can be called by LLVM functions. `runtime_stats(compiled)['backend']` reports `'llvm'` or `'cpython'`, and `python_features` lists the constructs that selected CPython. The `fallback_calls` counter tracks completed fallback calls. A function using both backends reports `mixed`. Python callbacks must preserve the layout and write permissions of native array arguments. Changing them aborts the call.
+Ordinary classes and dataclasses can be passed to and returned from JIT functions. The compiler uses scalar field annotations (`int`, `float`, `bool`, `str`) for arithmetic. Python handles attribute lookup, mutation, methods and descriptors. `assert` and literal `match` cases, including guards, alternatives and `_`, use LLVM control flow. Sequence, mapping and class patterns use CPython. See `examples/example_records.py`.
+
+Functions containing generator expressions, `yield` or `yield from`, `try`/`except`/`finally`, `with`, structural `match`, async syntax, nested definitions, lambdas, or direct uses of frame-dependent builtins such as `locals()` use CPython for the entire function. They work with the normal JIT entry points and can be called by LLVM functions. `runtime_stats(compiled)['backend']` reports `'llvm'` or `'cpython'`, and `python_features` lists the constructs that selected CPython. The `fallback_calls` counter tracks completed fallback calls. A function using both backends reports `mixed`. Python callbacks must preserve the layout and write permissions of native array arguments. Changing them aborts the call.
 
 For LLVM functions, use `compiled.specialize(*args, **kwargs)` to compile without executing, `runtime_stats(compiled)` and `inspect_specializations(compiled)` for metrics, and `get_llvm_ir(compiled, *args, **kwargs)` for diagnostics. Statistics include compile waits, per-signature compile counts, failure details, string runtime calls, and registered callback calls. `JITContext` provides an isolated engine, module and specialization budgets, explicit close semantics, and cleanup of callbacks registered through that context.
 
@@ -230,6 +232,8 @@ uv run examples/example_sets.py
 uv run examples/example_dicts.py
 uv run examples/example_builtin_types.py
 uv run examples/example_python_syntax.py
+uv run examples/example_numpy_pipeline.py
+uv run examples/example_records.py
 ```
 
 ## Performance

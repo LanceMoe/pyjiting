@@ -1,7 +1,7 @@
 from collections import deque
 
 from .errors import InferError, InfiniteType
-from .types import BaseType, CoreType, FuncType, GenericType, TupleType, VarType, ftv
+from .types import BaseType, CoreType, FuncType, GenericType, InstanceType, TupleType, VarType, ftv
 
 '''
 Lang utils and constraint solver
@@ -13,7 +13,7 @@ def empty() -> dict:
 
 
 def apply(s: dict, t: CoreType) -> CoreType:
-    if isinstance(t, BaseType):
+    if isinstance(t, (BaseType, InstanceType)):
         return t
     elif isinstance(t, GenericType):
         return GenericType(apply(s, t.a), apply(s, t.b))
@@ -39,7 +39,7 @@ def unify(x: CoreType, y: CoreType) -> dict:
     elif isinstance(x, TupleType) and isinstance(y, TupleType):
         if len(x.elements) != len(y.elements): raise InferError(x, y)
         return solve(list(zip(x.elements, y.elements)))
-    elif isinstance(x, BaseType) and isinstance(y, BaseType) and (x == y):
+    elif isinstance(x, (BaseType, InstanceType)) and x == y:
         return empty()
     elif isinstance(x, FuncType) and isinstance(y, FuncType):
         if len(x.args) != len(y.args):
@@ -67,7 +67,7 @@ def solve(xs: list):
 
 
 def bind(n, x):
-    if x == n:
+    if isinstance(x, VarType) and x.s == n:
         return empty()
     elif occurs_check(n, x):
         raise InfiniteType(n, x)
@@ -76,7 +76,7 @@ def bind(n, x):
 
 
 def occurs_check(n, x) -> bool:
-    return n in ftv(x)
+    return VarType(n) in ftv(x)
 
 
 def union(s1: dict, s2: dict) -> dict:

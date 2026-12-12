@@ -62,7 +62,7 @@ Pyjiting 在函数首次被调用时将其 JIT 编译为原生机器码。被 `@
 | 集合 | `set` 和 `frozenset`、字面量与推导式、迭代、集合运算、比较及标准方法 | `tests/test_set.py` |
 | 字典 | 支持 `**` 展开的字面量、推导式、`dict()`、键访问和更新、实时视图、合并运算和标准方法 | `tests/test_dict.py` |
 | 数组 | 四种数值 dtype；安全索引、多维 Strided 读写、一维迭代及多维全量 `sum`/`any`/`all` 标量归约 | `tests/test_array.py`、`tests/test_extensions.py`、`tests/test_numeric_phase3.py` |
-| Python 语法 | f-string、关键字和可变参数调用，以及通过 CPython 执行的生成器、异常处理、上下文管理、模式匹配、异步函数和闭包 | `tests/test_python_syntax.py` |
+| Python 语法 | f-string、关键字和可变参数调用，以及通过 CPython 执行的生成器、异常处理、上下文管理、结构化模式匹配、异步函数和闭包 | `tests/test_python_syntax.py` |
 | 内建函数 | 通过 Python 运行时支持 `round`、`pow`、`min`/`max`、`sorted`、`map`、`filter`、`zip` 等，并保留原生数值和字符串内建操作 | `tests/test_python_builtins.py`、`tests/test_numeric_phase3.py` |
 | 常量 | 在应用 `@jit` 时捕获不可变的标量/字符串全局及闭包值 | `tests/test_numeric_phase3.py` |
 | 注解与回调 | 标量/字符串注解、`np.ndarray` dtype 惰性特化、带注解的 `@reg` 回调 | `tests/test_parser.py`、`tests/test_reg_callback.py`、`tests/test_extensions.py` |
@@ -101,7 +101,9 @@ Pyjiting 采用定宽的 Int32/Int64，而非 Python 原生的任意精度大整
 
 f-string 可以在 LLVM 函数里使用，转换和嵌套格式说明遵循 Python 的格式化协议。`round`、`pow`、`bin`、`oct`、`hex`、`ascii`、`callable`、`getattr`、`hasattr`、`map`、`filter`、`print` 等走 Python 对象运行时。`min` 和 `max` 支持 `key` 与 `default`，`sorted` 支持 `key` 与 `reverse`，`zip` 支持 `strict`。
 
-包含生成器表达式、`yield`、`yield from`、`try`/`except`/`finally`、`with`、`match`、异步语法、嵌套定义、lambda 或直接使用 `locals()` 等依赖调用帧的内建函数时，整个函数由 CPython 执行。这些函数可以通过普通 JIT 入口使用，也可以由 LLVM 函数调用。`runtime_stats(compiled)['backend']` 会显示 `'llvm'` 或 `'cpython'`，`python_features` 会列出选择 CPython 的语法特征。 `fallback_calls` 统计成功回退执行的次数。两种后端都使用时显示 `mixed`。Python 回调必须保持原生数组参数的布局与写权限，修改这些属性会中止调用。
+普通类和 dataclass 实例可作为参数和返回值。编译器依据字段的 `int`、`float`、`bool`、`str` 注解推断后续运算。属性访问、修改、方法和描述符仍由 Python 处理。`assert` 和字面量 `match` 分支使用 LLVM 控制流，支持守卫、`|` 和 `_`。序列、映射和类模式由 CPython 执行。示例见 `examples/example_records.py`。
+
+包含生成器表达式、`yield`、`yield from`、`try`/`except`/`finally`、`with`、结构化 `match`、异步语法、嵌套定义、lambda 或直接使用 `locals()` 等依赖调用帧的内建函数时，整个函数由 CPython 执行。这些函数可以通过普通 JIT 入口使用，也可以由 LLVM 函数调用。`runtime_stats(compiled)['backend']` 会显示 `'llvm'` 或 `'cpython'`，`python_features` 会列出选择 CPython 的语法特征。 `fallback_calls` 统计成功回退执行的次数。两种后端都使用时显示 `mixed`。Python 回调必须保持原生数组参数的布局与写权限，修改这些属性会中止调用。
 
 LLVM 函数可用 `compiled.specialize(*args, **kwargs)` 只编译而不执行，通过 `runtime_stats(compiled)` 和 `inspect_specializations(compiled)` 查看指标，并用 `get_llvm_ir(compiled, *args, **kwargs)` 查看 IR。统计包含编译等待、每个签名的编译次数、失败详情、字符串运行时调用和注册回调调用。`JITContext` 提供独立引擎、模块和特化预算、显式关闭语义，以及对其注册回调的清理。
 
@@ -230,6 +232,8 @@ uv run examples/example_sets.py
 uv run examples/example_dicts.py
 uv run examples/example_builtin_types.py
 uv run examples/example_python_syntax.py
+uv run examples/example_numpy_pipeline.py
+uv run examples/example_records.py
 
 ```
 

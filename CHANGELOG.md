@@ -2,6 +2,16 @@
 
 All notable changes to Pyjiting are documented in this file.
 
+## 0.7.0
+
+- Specialize user classes by identity, infer annotated scalar fields and support
+  constructors, methods, properties, field assignment and augmented assignment.
+- Compile `assert` and literal `match` cases with guards, alternatives and
+  wildcards to LLVM control flow. Structural matches continue to use CPython.
+- Exclude returning branches from subsequent local variable joins. Correct
+  recursive type checks and function type substitution in the constraint utilities.
+- Invalidate editable installation metadata when the package version changes.
+
 ## 0.6.0
 
 - Return NumPy owners safely from LLVM functions, including views and nested

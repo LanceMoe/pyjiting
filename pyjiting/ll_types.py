@@ -38,7 +38,8 @@ _tuple_ctypes = {}
 
 
 def type_repr(ty):
-    from .types import GenericType, TupleType, array_t, list_t
+    from .types import GenericType, InstanceType, TupleType, array_t, list_t
+    if isinstance(ty, InstanceType): return f'instance_{id(ty.cls):x}'
     if isinstance(ty, GenericType) and ty.a == array_t: return f'arr_{type_repr(ty.b)}'
     if isinstance(ty, GenericType) and ty.a == list_t: return f'list_{type_repr(ty.b)}'
     if isinstance(ty, TupleType): return 'tuple_' + '_'.join(type_repr(element) for element in ty.elements) + '_end'

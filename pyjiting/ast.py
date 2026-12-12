@@ -104,6 +104,7 @@ class IfExp(If):
 
 
 class Compare(Node):
+    literal_pattern = False
     _fields = ('left', 'ops', 'comparators')
     def __init__(self, left, ops, comparators, source=None): super().__init__(source); self.left, self.ops, self.comparators = left, ops, comparators
 
@@ -157,6 +158,22 @@ class Attribute(Node):
     def __init__(self, value, name, source=None):
         super().__init__(source)
         self.value, self.name = value, name
+
+
+class StoreAttribute(Node):
+    _fields = ('value', 'name', 'rhs', 'op')
+
+    def __init__(self, value, name, rhs, source=None, op=None):
+        super().__init__(source)
+        self.value, self.name, self.rhs, self.op = value, name, rhs, op
+
+
+class Assert(Node):
+    _fields = ('test', 'message')
+
+    def __init__(self, test, message, source=None):
+        super().__init__(source)
+        self.test, self.message = test, message
 
 
 class Fun(Node):

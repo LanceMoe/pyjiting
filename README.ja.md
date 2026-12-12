@@ -64,7 +64,7 @@ Pyjiting は、関数が最初に呼び出されたタイミングでネイテ�
 | 集合 | `set` と `frozenset`、リテラルと内包表記、反復、集合演算、比較、標準メソッド | `tests/test_set.py` |
 | 辞書 | `**` 展開を含むリテラル、内包表記、`dict()`、キーによる読み書き、動的ビュー、マージ演算、標準メソッド | `tests/test_dict.py` |
 | 配列 | 4 種の数値 dtype、安全な添字、多次元 Strided アクセス、一次元反復、多次元全体の `sum`／`any`／`all` スカラーリダクション | `tests/test_array.py`、`tests/test_extensions.py`、`tests/test_numeric_phase3.py` |
-| Python 構文 | f 文字列、キーワード／可変長引数、CPython で実行するジェネレータ、例外処理、コンテキスト管理、パターンマッチ、非同期関数とクロージャ | `tests/test_python_syntax.py` |
+| Python 構文 | f 文字列、キーワード／可変長引数、CPython で実行するジェネレータ、例外処理、コンテキスト管理、構造パターンマッチ、非同期関数とクロージャ | `tests/test_python_syntax.py` |
 | 組み込み関数 | Python ランタイムによる `round`、`pow`、`min`／`max`、`sorted`、`map`、`filter`、`zip` などと、ネイティブの数値・文字列演算 | `tests/test_python_builtins.py`、`tests/test_numeric_phase3.py` |
 | 定数 | `@jit` 適用時に不変スカラ／文字列のグローバルおよびクロージャ値をキャプチャ | `tests/test_numeric_phase3.py` |
 | アノテーションとコールバック | スカラ／文字列アノテーション、`np.ndarray` dtype の遅延特化、型注釈付き `@reg` | `tests/test_parser.py`、`tests/test_reg_callback.py`、`tests/test_extensions.py` |
@@ -101,7 +101,9 @@ Pyjiting は、任意精度の Python 整数ではなく、固定幅の Int32/In
 
 LLVM 関数内で f 文字列を利用でき、変換とネストした書式指定は Python の書式化プロトコルを使います。`round`、`pow`、`bin`、`oct`、`hex`、`ascii`、`callable`、`getattr`、`hasattr`、`map`、`filter`、`print` などは Python ランタイムを使います。`min` と `max` は `key` と `default`、`sorted` は `key` と `reverse`、`zip` は `strict` に対応します。
 
-ジェネレータ式、`yield`、`yield from`、`try`／`except`／`finally`、`with`、`match`、非同期構文、ネストした定義、ラムダ、または `locals()` など呼び出しフレームに依存する組み込み関数を直接使う場合は、関数全体を CPython で実行します。通常の JIT 入口から使え、LLVM 関数からも呼び出せます。`runtime_stats(compiled)['backend']` は `'llvm'` または `'cpython'` を返し、`python_features` で CPython の選択理由を確認できます。 `fallback_calls` はフォールバックの成功回数を表します。両方のバックエンドを使う場合は `mixed` と表示します。Python コールバックがネイティブ配列引数のレイアウトや書き込み権限を変更すると、呼び出しは中断されます。
+通常のクラスと dataclass のインスタンスを引数や戻り値として利用できます。`int`、`float`、`bool`、`str` のフィールド注釈から演算の型を推論します。属性の取得・更新、メソッドと記述子は Python が処理します。`assert` とリテラルの `match`（ガード、`|`、`_` を含む）は LLVM の分岐に変換します。シーケンス、マッピング、クラスパターンは CPython が実行します。`examples/example_records.py` を参照してください。
+
+ジェネレータ式、`yield`、`yield from`、`try`／`except`／`finally`、`with`、構造パターンを含む `match`、非同期構文、ネストした定義、ラムダ、または `locals()` など呼び出しフレームに依存する組み込み関数を直接使う場合は、関数全体を CPython で実行します。通常の JIT 入口から使え、LLVM 関数からも呼び出せます。`runtime_stats(compiled)['backend']` は `'llvm'` または `'cpython'` を返し、`python_features` で CPython の選択理由を確認できます。 `fallback_calls` はフォールバックの成功回数を表します。両方のバックエンドを使う場合は `mixed` と表示します。Python コールバックがネイティブ配列引数のレイアウトや書き込み権限を変更すると、呼び出しは中断されます。
 
 LLVM 関数では `compiled.specialize(*args, **kwargs)` で実行せずにコンパイルでき、`runtime_stats(compiled)` と `inspect_specializations(compiled)` で統計を、`get_llvm_ir(compiled, *args, **kwargs)` で IR を確認できます。統計にはコンパイル待機、シグネチャごとのコンパイル回数、失敗情報、文字列ランタイムと登録コールバックの呼び出しが含まれます。`JITContext` は独立したエンジン、モジュールと特化の上限、明示的なクローズ、および登録コールバックの解放を提供します。
 
@@ -230,6 +232,8 @@ uv run examples/example_sets.py
 uv run examples/example_dicts.py
 uv run examples/example_builtin_types.py
 uv run examples/example_python_syntax.py
+uv run examples/example_numpy_pipeline.py
+uv run examples/example_records.py
 
 ```
 

@@ -51,6 +51,10 @@ def _require_type(value, expected):
     return value
 
 
+def _assert_failed(*message):
+    raise AssertionError(*message)
+
+
 def _as_string(value):
     if not isinstance(value, str):
         raise TypeError(f'expected str, got {type(value).__name__}')
@@ -175,6 +179,7 @@ _inplace_primitives = {
     'lshift#': operator.ilshift, 'rshift#': operator.irshift,
 }
 _operations = {
+    'assert_failed': _assert_failed,
     'new_buffer': new_buffer, 'buffer_address': buffer_address, 'finish_buffer': finish_buffer,
     'list_literal': lambda *items: list(items),
     **OBJECT_CONSTRUCTORS, **OBJECT_CLASS_METHODS, **OBJECT_BUILTINS,
