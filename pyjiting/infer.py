@@ -98,7 +98,7 @@ class TypeInferencer:
         for arg, actual in zip(node.args, self.arg_types):
             if isinstance(actual, InstanceType) and isinstance(arg.annotation, InstanceType) and actual.cls is arg.annotation.cls:
                 ty = actual
-            elif arg.annotation == list_t and is_array(actual) and getattr(actual, 'a', None) == list_t:
+            elif is_array(actual) and arg.annotation == getattr(actual, 'a', None):
                 ty = actual
             else:
                 ty = self._coerce(actual, arg.annotation, arg) if arg.annotation else actual

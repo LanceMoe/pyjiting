@@ -2,6 +2,11 @@
 
 All notable changes to Pyjiting are documented in this file.
 
+## 0.13.0
+
+- Extend guarded, read-only numeric iteration to tuples, sets, frozensets and dictionary keys. Keep indexing by dictionary key on Python objects.
+- Use a snapshot and exact element type guards, skipping structural tuple expansion for numeric loops.
+
 ## 0.12.0
 
 - Preserve NumPy scalar dtypes across locals, attributes, calls and containers. Support uint64 loads and native modular array sums.

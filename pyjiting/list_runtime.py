@@ -1,10 +1,13 @@
 """Guarded numeric list inputs and batch construction of list results."""
 
 import ast
+from itertools import repeat
+from operator import is_
 
 import numpy as np
 
-from .types import GenericType, double64_t, int64_t, is_numeric, list_t
+from .types import (BOXED_TYPES, GenericType, double64_t, int64_t, is_numeric,
+                    list_t, packed_containers)
 
 
 def numeric_list_candidates(tree):
@@ -23,6 +26,7 @@ def numeric_list_candidates(tree):
             if (isinstance(child, ast.Name) and child.id in targets and isinstance(child.ctx, ast.Load)
                     or isinstance(child, ast.Subscript) and isinstance(child.ctx, ast.Load)):
                 return ()
+    indexed = set()
     allowed = set()
     seen = set()
     unsafe = set()
@@ -42,38 +46,42 @@ def numeric_list_candidates(tree):
             if (isinstance(node, ast.Subscript) and isinstance(node.ctx, ast.Load)
                     and not isinstance(node.slice, (ast.Slice, ast.Tuple))):
                 allowed.add(node.value)
+                if isinstance(node.value, ast.Name):
+                    indexed.add(node.value.id)
                 if isinstance(node.value, ast.Name) and any(
                         isinstance(part, (ast.For, ast.comprehension, ast.While))
                         for part in ast.walk(statement)):
                     seen.add(node.value.id)
             if isinstance(node, ast.Name) and node not in allowed:
                 unsafe.add(node.id)
-    return tuple(i for i, arg in enumerate(tree.args)
-                 if arg.id in seen - unsafe and arg.annotation in (None, list_t))
+    return {i: arg.id not in indexed for i, arg in enumerate(tree.args)
+            if arg.id in seen - unsafe and (arg.annotation is None or arg.annotation in packed_containers)}
 
 
 def pack_numeric_lists(indices, args, types):
-    if not indices or list_t not in types or not all(is_numeric(t) or t == list_t for t in types):
+    if not indices or not all(is_numeric(t) or t in packed_containers for t in types):
         return args, types
     packed = list(args)
     specialized = types.copy()
-    for i in indices:
-        items = args[i]
-        if type(items) is not list or not items:
+    for i, iteration_only in indices.items():
+        source = args[i]
+        if not any(type(source) is cls for cls in (list, tuple, set, frozenset, dict)) or not source:
+            continue
+        if not iteration_only and type(source) not in (list, tuple):
             continue
         # Snapshot before checking so conversion cannot see different elements.
-        items = items.copy()
+        items = tuple(source)
         kind = type(items[0])
         if kind is not int and kind is not float:
             continue
-        if not all(type(value) is kind for value in items):
+        if not all(map(is_, map(type, items), repeat(kind))):
             continue
         try:
             packed[i] = np.asarray(items, dtype=np.int64 if kind is int else np.float64)
         except OverflowError:
             continue
-        specialized[i] = GenericType(list_t, int64_t if kind is int else double64_t)
-    if any(t == list_t for t in specialized):
+        specialized[i] = GenericType(BOXED_TYPES[type(source)], int64_t if kind is int else double64_t)
+    if any(t in packed_containers for t in specialized):
         return args, types
     return tuple(packed), specialized
 

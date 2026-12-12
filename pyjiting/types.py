@@ -121,6 +121,7 @@ set_t = BaseType('Set')
 frozenset_t = BaseType('FrozenSet')
 dict_t = BaseType('Dict')
 tuple_t = BaseType('PythonTuple')
+packed_containers = frozenset((list_t, set_t, frozenset_t, tuple_t, dict_t))
 complex_t = BaseType('Complex')
 bytes_t = BaseType('Bytes')
 bytearray_t = BaseType('ByteArray')
@@ -171,7 +172,7 @@ def ftv(x) -> set:
 
 
 def is_array(ty: Union[GenericType, Any]) -> bool:
-    return isinstance(ty, GenericType) and ty.a in (array_t, list_t)
+    return isinstance(ty, GenericType) and (ty.a == array_t or ty.a in packed_containers)
 
 
 def is_tuple(ty):

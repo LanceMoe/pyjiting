@@ -217,7 +217,9 @@ def _guard_slots(value, ty, names):
 
 
 def _prepare_call(tree, args):
-    types = [arg_pytype(value, parameter.annotation) for value, parameter in zip(args, tree.args)]
+    types = [tuple_t if i in tree.numeric_lists and type(value) is tuple
+             else arg_pytype(value, parameter.annotation)
+             for i, (value, parameter) in enumerate(zip(args, tree.args))]
     for index in tree.scalar_returns:
         if isinstance(args[index], np.generic):
             types[index] = object_t

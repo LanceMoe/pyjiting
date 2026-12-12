@@ -44,7 +44,7 @@ def type_repr(ty) -> str:
     if isinstance(ty, GenericType) and ty.a == array_t:
         rank = '' if ty.ndim is None else f'_{ty.ndim}d'
         return f'arr_{ty.storage or type_repr(ty.b)}{rank}'
-    if isinstance(ty, GenericType) and ty.a == list_t: return f'list_{type_repr(ty.b)}'
+    if isinstance(ty, GenericType): return f'{type_repr(ty.a)}_{type_repr(ty.b)}'
     if isinstance(ty, TupleType): return 'tuple_' + '_'.join(type_repr(element) for element in ty.elements) + '_end'
     return {'Int32': 'i32', 'Int64': 'i64', 'Bool': 'bool', 'Float': 'f32', 'Double': 'f64',
             'String': 'str', 'Void': 'void'}.get(str(ty), str(ty).lower())
