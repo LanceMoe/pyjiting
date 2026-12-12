@@ -65,7 +65,7 @@ Pyjiting は、関数が最初に呼び出されたタイミングでネイテ�
 | リスト | 異種および入れ子の要素、リテラル、内包表記、`list()`、添字とスライスによる読み書き・削除、反復、標準メソッド、引数と戻り値の同一性 | `tests/test_list.py` |
 | 集合 | `set` と `frozenset`、リテラルと内包表記、反復、集合演算、比較、標準メソッド | `tests/test_set.py` |
 | 辞書 | `**` 展開を含むリテラル、内包表記、`dict()`、キーによる読み書き、動的ビュー、マージ演算、標準メソッド | `tests/test_dict.py` |
-| 配列 | 4 種の数値 dtype、安全な添字、多次元 Strided アクセス、一次元反復、多次元全体の `sum`／`any`／`all` スカラーリダクション | `tests/test_array.py`、`tests/test_extensions.py`、`tests/test_numeric_phase3.py` |
+| 配列 | 10 種のネイティブ dtype、安全な添字、多次元 Strided アクセス、行反復、多次元全体の `sum`／`any`／`all` スカラーリダクション | `tests/test_array.py`、`tests/test_extensions.py`、`tests/test_numeric_phase3.py` |
 | Python 構文 | f 文字列、キーワード／可変長引数、CPython で実行するジェネレータ、例外処理、コンテキスト管理、構造パターンマッチ、非同期関数とクロージャ | `tests/test_python_syntax.py` |
 | 組み込み関数 | Python ランタイムによる `round`、`pow`、`min`／`max`、`sorted`、`map`、`filter`、`zip` などと、ネイティブの数値・文字列演算 | `tests/test_python_builtins.py`、`tests/test_numeric_phase3.py` |
 | 定数 | `@jit` 適用時に不変スカラ／文字列のグローバルおよびクロージャ値をキャプチャ | `tests/test_numeric_phase3.py` |
@@ -80,7 +80,7 @@ Pyjiting は、関数が最初に呼び出されたタイミングでネイテ�
 
 JIT は `complex`、`bytes`、`bytearray`、`memoryview`、`range`、`slice`、`None` を受け取り、返せます。複素数演算、バイナリシーケンスのメソッド、バッファビュー、範囲とスライスの操作は Python に従います。バッファとビューの同一性を保ち、書き込み可能なビューの変更は元のバッファに反映されます。`split()`、`encode()`、`format()` などの文字列メソッドも Python で実行できます。
 
-`int | None`、`Optional[int]`、`object` などの注釈は、実行時に Python オブジェクトを使用します。共用体の各メンバー型は検査しません。固定タプルの要素を含め、真偽値は `bool` 型で返します。ネイティブの `int` は符号付き 64 ビットで、演算がオーバーフローするとラップします。`object` と注釈した引数は Python の算術を使います。ネイティブの配列引数は数値型 4 種類に対応します。配列の戻り値はタプル内でも元の Python オブジェクトを保ちます。
+`int | None`、`Optional[int]`、`object` などの注釈は、実行時に Python オブジェクトを使用します。共用体の各メンバー型は検査しません。固定タプルの要素を含め、真偽値は `bool` 型で返します。ネイティブの `int` は符号付き 64 ビットで、演算がオーバーフローするとラップします。`object` と注釈した引数は Python の算術を使います。ネイティブの配列引数はbool、int8/16/32/64、uint8/16/32 と float32/64 に対応します。その他の dtype と部分添字は NumPy で処理します。配列の戻り値はタプル内でも元の Python オブジェクトを保ちます。
 
 ### 数値と配列のセマンティクス
 

@@ -259,7 +259,7 @@ class LLVMCodeGen:
                     'data': self.builder.load(data), 'ndim': self.builder.load(ndim),
                     'shape': self.builder.load(shape), 'strides': self.builder.load(strides),
                     'itemsize': self.builder.load(itemsize), 'flags': self.builder.load(flags),
-                    'element': ty.b,
+                    'element': ty.b, 'storage': ty.storage,
                 }
             else:
                 value = self.cast(ll_arg, ty, core_arg.type)
@@ -409,7 +409,7 @@ class LLVMCodeGen:
             end = self.cast(self.visit(loop.end), loop.end.type, int64_t)
             length = b.select(b.icmp_signed('>', end, zero), end, zero)
             metadata = None
-        elif (isinstance(loop, core.ForEach) and is_array(loop.iterable.type)
+        elif (isinstance(loop, core.ForEach) and is_array(loop.iterable.type) and not loop.row_iteration
               and isinstance(loop.iterable, core.Var) and loop.iterable.id in self.arrays):
             metadata = self.arrays[loop.iterable.id]
             self.guard(b.icmp_signed('==', metadata['ndim'], self.const(1)), ERROR_ARRAY_DIMENSION_MISMATCH)
@@ -434,7 +434,7 @@ class LLVMCodeGen:
         item = index
         if metadata is not None:
             offset = b.mul(index, b.load(metadata['strides']))
-            item = b.load(self._array_element_address(metadata, offset), align=1)
+            item = self._array_load(metadata, self._array_element_address(metadata, offset))
         self._store_local(loop.var.id, item, loop.item_type)
         value = self.visit(expression)
         b.store(value, b.gep(data, [index]))
@@ -526,7 +526,19 @@ class LLVMCodeGen:
 
     def _array_element_address(self, metadata, byte_offset):
         byte_address = self.builder.gep(metadata['data'], [byte_offset])
-        return self.builder.bitcast(byte_address, ir.PointerType(to_lltype(metadata['element'])))
+        storage = metadata['storage']
+        element = ir.IntType(8 * int(storage[1:])) if storage else to_lltype(metadata['element'])
+        return self.builder.bitcast(byte_address, ir.PointerType(element))
+
+    def _array_load(self, metadata, address):
+        value = self.builder.load(address, align=1)
+        storage = metadata['storage']
+        if not storage:
+            return value
+        if storage[0] == 'b':
+            value = self.builder.icmp_unsigned('!=', value, ir.Constant(value.type, 0))
+        extend = self.builder.sext if storage[0] == 'i' else self.builder.zext
+        return extend(value, ir_i64)
 
     def _guard_array_writeable(self, value):
         if not isinstance(value, core.Var) or value.id not in self.arrays:
@@ -572,7 +584,7 @@ class LLVMCodeGen:
             self.guard(self.builder.and_(lower_ok, upper_ok), ERROR_INDEX_OUT_OF_BOUNDS)
             return self.builder.load(self.builder.gep(shape, [index]))
         address, _ = self._index_address(node.value, node.indices)
-        return self.builder.load(address, align=1)
+        return self._array_load(self.arrays[node.value.id], address)
 
     def visit_Assign(self, node):
         value = self.visit(node.value); value = self.cast(value, node.value.type, node.type)
@@ -1021,7 +1033,7 @@ class LLVMCodeGen:
 
     def visit_ForEach(self, node):
         iterable = self.visit(node.iterable)
-        if is_boxed(node.iterable.type) or is_tuple(node.iterable.type):
+        if is_boxed(node.iterable.type) or is_tuple(node.iterable.type) or getattr(node, 'row_iteration', False):
             self._visit_boxed_loop(node, self._box(iterable, node.iterable.type))
             return
         init, test, body, latch, after = (self.new_block('foreach_init'), self.new_block('foreach_test'),
@@ -1051,7 +1063,7 @@ class LLVMCodeGen:
         if is_array(node.iterable.type):
             stride = self.builder.load(metadata['strides'])
             address = self._array_element_address(metadata, self.builder.mul(index, stride))
-            item = self.builder.load(address, align=1)
+            item = self._array_load(metadata, address)
         else:
             data = self.builder.load(self.builder.gep(
                 iterable, [ir.Constant(ir_i32, 0), ir.Constant(ir_i32, 0)]))
@@ -1102,6 +1114,9 @@ class LLVMCodeGen:
         if self.return_type != void_t:
             if node.value is None:
                 result = self._object_call('none', object_pointer, [])
+            elif hasattr(node, 'scalar_type'):
+                result = self._object_call('scalar', object_pointer,
+                                           [self._literal_object(node.scalar_type), self._boxed_value(node.value)])
             else:
                 result = self.cast(self.visit(node.value), node.value.type, self.return_type)
             self.builder.store(result, self.return_slot)
@@ -1416,7 +1431,7 @@ class LLVMCodeGen:
         selected_offset.add_incoming(linear_offset, linear)
         selected_offset.add_incoming(strided_offset, offset_done)
         address = self._array_element_address(metadata, selected_offset)
-        element = self.builder.load(address, align=1)
+        element = self._array_load(metadata, address)
         if operation == 'sum':
             widened = self.cast(element, metadata['element'], node.type)
             current = self.builder.load(result_ptr)

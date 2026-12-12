@@ -122,8 +122,12 @@ def is_dynamic_array_annotation(annotation):
             annotation = ast.parse(annotation, mode='eval').body
         except SyntaxError:
             return False
+    if typing.get_origin(annotation) in (np.ndarray, np.typing.NDArray):
+        return True
+    if isinstance(annotation, ast.Subscript):
+        return getattr(annotation.value, 'attr', getattr(annotation.value, 'id', None)) in ('NDArray', 'ndarray')
     if isinstance(annotation, ast.Attribute):
-        return annotation.attr == 'ndarray'
+        return annotation.attr in ('ndarray', 'NDArray')
     return getattr(annotation, '__name__', None) == 'ndarray'
 
 

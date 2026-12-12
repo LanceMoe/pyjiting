@@ -32,8 +32,8 @@ ARRAY_F_CONTIGUOUS = 1 << 3
 
 
 _scalar_ctypes = {1: ctypes.c_int8, 8: ctypes.c_int8, 16: ctypes.c_int16, 32: ctypes.c_int32, 64: ctypes.c_int64}
-_numpy_ctypes = {np.dtype(np.int32): ctypes.c_int32, np.dtype(np.int64): ctypes.c_int64,
-                 np.dtype(np.float32): ctypes.c_float, np.dtype(np.float64): ctypes.c_double}
+_array_dtypes = frozenset(map(np.dtype, ('bool', 'int8', 'uint8', 'int16', 'uint16', 'uint32',
+                                          'int32', 'int64', 'float32', 'float64')))
 _tuple_ctypes = {}
 
 
@@ -41,7 +41,9 @@ def type_repr(ty) -> str:
     from .types import GenericType, InstanceType, TupleType, array_t, list_t
     if isinstance(ty, InstanceType):
         return f'instance_{id(ty.cls):x}' + ''.join('_' + type_repr(t) for _, t in ty.fields)
-    if isinstance(ty, GenericType) and ty.a == array_t: return f'arr_{type_repr(ty.b)}'
+    if isinstance(ty, GenericType) and ty.a == array_t:
+        rank = '' if ty.ndim is None else f'_{ty.ndim}d'
+        return f'arr_{ty.storage or type_repr(ty.b)}{rank}'
     if isinstance(ty, GenericType) and ty.a == list_t: return f'list_{type_repr(ty.b)}'
     if isinstance(ty, TupleType): return 'tuple_' + '_'.join(type_repr(element) for element in ty.elements) + '_end'
     return {'Int32': 'i32', 'Int64': 'i64', 'Bool': 'bool', 'Float': 'f32', 'Double': 'f64',
@@ -90,7 +92,7 @@ def wrap_type(llvm_type) -> Any:
 
 def wrap_ndarray(value):
     dtype = np.dtype(value.dtype)
-    if dtype not in _numpy_ctypes: raise TypeError(f'unsupported ndarray dtype {dtype}')
+    if dtype not in _array_dtypes: raise TypeError(f'unsupported ndarray dtype {dtype}')
     data = ctypes.cast(value.ctypes.data, ctypes.POINTER(ctypes.c_int8))
     shape = (ctypes.c_int64 * value.ndim)(*value.shape)
     strides = (ctypes.c_int64 * value.ndim)(*value.strides)

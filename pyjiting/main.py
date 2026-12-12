@@ -113,8 +113,10 @@ class _UnsupportedType(TypeError):
     pass
 
 
-class _UnsupportedArrayTuple(_UnsupportedType):
-    pass
+_ARRAY_ELEMENTS = {np.dtype(name): element for name, element in (
+    ('int32', int32_t), ('int64', int64_t), ('float32', float32_t), ('float64', double64_t),
+    ('bool', bool_t), ('int8', int64_t), ('int16', int64_t), ('uint8', int64_t),
+    ('uint16', int64_t), ('uint32', int64_t))}
 
 
 def arg_pytype(arg, annotation=None):
@@ -129,19 +131,20 @@ def arg_pytype(arg, annotation=None):
             return tuple_t
         try:
             elements = [arg_pytype(element) for element in arg]
-        except _UnsupportedArrayTuple:
-            raise
         except _UnsupportedType:
             return tuple_t
         if any(contains_array(element) for element in elements):
-            raise _UnsupportedArrayTuple('ndarray elements inside tuples are not supported')
+            return tuple_t
         return TupleType(elements)
     if isinstance(arg, np.ndarray):
-        dtype_map = {np.dtype(np.int32): int32_t, np.dtype(np.int64): int64_t,
-                     np.dtype(np.float32): float32_t,
-                     np.dtype(np.float64): double64_t}
-        try: return make_array_type(dtype_map[np.dtype(arg.dtype)])
-        except KeyError as error: raise _UnsupportedType(f'Unsupported ndarray dtype: {arg.dtype}') from error
+        dtype = arg.dtype
+        if type(arg) is not np.ndarray or dtype not in _ARRAY_ELEMENTS:
+            return object_t
+        narrow = dtype.kind in 'bu' or dtype.kind == 'i' and dtype.itemsize < 4
+        return make_array_type(_ARRAY_ELEMENTS[dtype], ndim=arg.ndim,
+                               storage=dtype.str[1:] if narrow else None)
+    if isinstance(arg, np.generic) and type(arg) not in (np.int32, np.int64, np.float32, np.float64, np.bool_):
+        return object_t
     # Preserve overridden methods, equality and enum identity across the ABI.
     if user_class(type(arg)) and isinstance(arg, (int, float, str)):
         return InstanceType(type(arg))
@@ -209,6 +212,9 @@ def _guard_slots(value, ty, names):
 
 def _prepare_call(tree, args):
     types = [arg_pytype(value, parameter.annotation) for value, parameter in zip(args, tree.args)]
+    for index in tree.scalar_returns:
+        if isinstance(args[index], np.generic):
+            types[index] = object_t
     if tree.slot_candidates and isinstance(types[0], InstanceType):
         types[0] = _guard_slots(args[0], types[0], tree.slot_candidates)
     packed, native = pack_numeric_lists(tree.numeric_lists, args, types)
@@ -459,6 +465,12 @@ def _wrapper_for_tree(tree, fn, fallback=False, max_specializations=DEFAULT_MAX_
     tree.fallback_calls = 0
     tree.numeric_lists = numeric_list_candidates(tree)
     tree.slot_candidates = _slot_candidates(tree)
+    tree.scalar_returns = ()
+    if not python_features:
+        returned = {n.value.id for n in py_ast.walk(tree.definition)
+                    if isinstance(n, py_ast.Return) and isinstance(n.value, py_ast.Name)}
+        tree.scalar_returns = tuple(i for i, arg in enumerate(tree.args)
+                                    if arg.id in returned and arg.annotation is None)
 
     def warn_fallback(error):
         nonlocal warned

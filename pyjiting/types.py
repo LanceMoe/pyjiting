@@ -65,21 +65,25 @@ def user_class(cls):
 
 
 class GenericType(Type):
-    def __init__(self, a, b):
+    def __init__(self, a, b, *, ndim=None, storage=None):
+        self.ndim = ndim
+        self.storage = storage
         self.a = a
         self.b = b
 
     def __eq__(self, other):
         if isinstance(other, GenericType):
-            return (self.a == other.a) & (self.b == other.b)
+            return (self.a == other.a and self.b == other.b and self.ndim == other.ndim
+                    and self.storage == other.storage)
         else:
             return False
 
     def __hash__(self):
-        return hash((self.a, self.b))
+        return hash((self.a, self.b, self.ndim, self.storage))
 
     def __str__(self):
-        return str(self.a) + ' ' + str(self.b)
+        rank = '' if self.ndim is None else f'[{self.ndim}d]'
+        return str(self.a) + ' ' + str(self.storage or self.b) + rank
 
 
 class FuncType(FunctionType):
@@ -141,7 +145,8 @@ BOXED_CORE_TYPES = frozenset(BOXED_TYPES.values()) | {object_t}
 ptr_t = PointerType
 
 
-def make_array_type(t): return GenericType(array_t, t)
+def make_array_type(t, *, ndim=None, storage=None):
+    return GenericType(array_t, t, ndim=ndim, storage=storage)
 
 
 int32_array_t = make_array_type(int32_t)

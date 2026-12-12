@@ -88,8 +88,8 @@ def test_intrinsics_and_one_dimensional_array_iteration():
     assert builtin_values(-4, 7) == 7
     values = np.arange(8, dtype=np.float64)[::-2]
     assert array_iter_sum(values) == pytest.approx(sum(values))
-    with pytest.raises(ValueError, match='index count'):
-        array_iter_sum(np.zeros((2, 2), dtype=np.float64))
+    matrix = np.arange(6, dtype=np.float64).reshape(2, 3)
+    np.testing.assert_array_equal(array_iter_sum(matrix), sum(matrix))
 
 
 def test_array_indices_are_checked_and_negative_indices_are_normalized():

@@ -45,6 +45,7 @@ class UnpackAssign(Node):
 
 
 class Subscript(Node):
+    boxed: bool
     _fields = ('value', 'indices', 'tuple_key')
 
     def __init__(self, value, indices, source=None):

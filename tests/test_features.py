@@ -168,8 +168,7 @@ def test_arrays_cover_dtype_promotion_store_shape_and_strides():
     assert array_power_store(np.array([5], dtype=np.int64), 0) == 125
     matrix = np.zeros((2, 3), dtype=np.float32).T
     assert array_2d(matrix, 1, 0, np.float32(4.5)) == pytest.approx(7.5)
-    with pytest.raises(ValueError, match='index count'):
-        invalid_array_dimension(matrix)
+    assert np.shares_memory(invalid_array_dimension(matrix), matrix)
 
 
 def test_annotations_callbacks_and_mangler():

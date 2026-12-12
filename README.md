@@ -59,14 +59,14 @@ Pyjiting compiles a function to native code when it is first called. A function 
 | Specialization | Separate native specialization per scalar/array/string signature; decoration-instance isolation, deterministic native names, bounded per-function caches, concurrent compilation isolation and native JIT-to-JIT calls | `tests/test_specialization.py`, `tests/test_runtime_state.py`, `tests/test_extensions.py` |
 | Scalars | Bool, Int32, Int64, Float32 and Float64; deterministic widening and fixed-width integer wraparound | `tests/test_infer.py`, `tests/test_arith.py` |
 | Arithmetic | `+ - * / // % **`, unary `-`, Python floor/mod signs, constant integer powers, NaN-aware scalar truthiness | `tests/test_arith.py` |
-| Control flow | `if`, `while`, `for range`, one-dimensional array/string iteration, `break`, `continue`, negative/dynamic steps, nested loops and loop `else` | `tests/test_control_flow.py`, `tests/test_extensions.py` |
+| Control flow | `if`, `while`, `for range`, array row and string iteration, `break`, `continue`, negative/dynamic steps, nested loops and loop `else` | `tests/test_control_flow.py`, `tests/test_extensions.py` |
 | Strings | Unicode values, comparison/membership, full slicing, concat/repeat, transforms, predicates, search, and `ord`/`chr` | `tests/test_string.py`, `tests/test_string_phase2.py` |
 | Tuples | Fixed and variable lengths, dynamic indexing, slicing, concatenation, repetition, iteration, comparison and unpacking | `tests/test_tuple_phase4.py`, `tests/test_builtin_types.py` |
 | Other built-in types | `complex`, `bytes`, `bytearray`, `memoryview`, `range`, `slice`, `None` and optional annotations | `tests/test_builtin_types.py` |
 | Lists | Mixed and nested elements, literals, comprehensions, `list()`, indexing and slice mutation, iteration, standard methods and argument/return identity | `tests/test_list.py` |
 | Sets | `set` and `frozenset`, displays and comprehensions, iteration, algebra, comparisons, and standard methods | `tests/test_set.py` |
 | Dictionaries | Displays with `**`, comprehensions, `dict()`, key access and updates, live views, merge operators, and standard methods | `tests/test_dict.py` |
-| Arrays | Four numeric ndarray dtypes; checked indexing, strided multidimensional access, one-dimensional iteration, and multidimensional scalar `sum`/`any`/`all` reductions | `tests/test_array.py`, `tests/test_extensions.py`, `tests/test_numeric_phase3.py` |
+| Arrays | Ten native ndarray dtypes; checked indexing, strided multidimensional access, row iteration, and multidimensional scalar `sum`/`any`/`all` reductions | `tests/test_array.py`, `tests/test_extensions.py`, `tests/test_numeric_phase3.py` |
 | Python syntax | f-strings, keyword and variadic calls, and a CPython backend for generators, exception handling, context managers, structural pattern matching, async functions and closures | `tests/test_python_syntax.py` |
 | Built-in functions | `round`, `pow`, `min`/`max`, `sorted`, `map`, `filter`, `zip` and more through the Python runtime, plus native numerical and string intrinsics | `tests/test_python_builtins.py`, `tests/test_numeric_phase3.py` |
 | Constants | Immutable scalar/string globals and closure values captured when `@jit` is applied | `tests/test_numeric_phase3.py` |
@@ -83,7 +83,7 @@ Dictionaries support displays with `**mapping`, comprehensions, and `dict()` fro
 
 The JIT accepts and returns `complex`, `bytes`, `bytearray`, `memoryview`, `range`, `slice` and `None`. Python handles complex arithmetic, binary sequence methods, buffer views, and range and slice operations. Mutable buffers and views retain their identity, so writes through a writable view reach the original buffer. String methods such as `split()`, `encode()` and `format()` also use the Python runtime when there is no native implementation.
 
-Annotations such as `int | None`, `Optional[int]`, and `object` use Python objects at runtime. Union annotations do not enforce the individual member types. Boolean results retain their `bool` type, including inside a fixed tuple. Native `int` arguments use signed 64-bit integers, and native integer arithmetic wraps on overflow. A value explicitly passed as `object` uses Python arithmetic. Native NumPy parameters support four numeric dtypes. Returning an array preserves the Python owner, including inside tuples.
+Annotations such as `int | None`, `Optional[int]`, and `object` use Python objects at runtime. Union annotations do not enforce the individual member types. Boolean results retain their `bool` type, including inside a fixed tuple. Native `int` arguments use signed 64-bit integers, and native integer arithmetic wraps on overflow. A value explicitly passed as `object` uses Python arithmetic. Native loads support bool, int8/16/32/64, uint8/16/32 and float32/64. NumPy handles other dtypes, partial indices, row views and narrow writes. Python mode keeps builtin reduction semantics. Returning an array preserves the Python owner, including inside tuples.
 
 ### Numeric and array semantics
 
@@ -308,7 +308,7 @@ pyjiting/
 This is a research/educational project, not a production JIT. Among others:
 
 - LLVM compilation targets a statically typed subset of Python. Functions on the CPython backend have no LLVM specializations or IR.
-- `for` supports `range`, lists, sets, dictionaries, tuples, strings, binary sequences, and one-dimensional arrays. A constant zero range step is rejected during compilation.
+- `for` supports `range`, lists, sets, dictionaries, tuples, strings, binary sequences, and multidimensional arrays. A constant zero range step is rejected during compilation.
 - Runtime division by zero raises `ZeroDivisionError`; a dynamic zero range step raises `ValueError` through the JIT error-status ABI.
 - Functions with a specific return type must return on every control-flow path. Optional, union, and object returns can fall through to `None`.
 - Constant integer powers use native arithmetic. Dynamic integer exponents use Python power semantics.

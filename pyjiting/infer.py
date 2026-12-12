@@ -279,7 +279,12 @@ class TypeInferencer:
             return
         if not is_array(array_ty): raise InferError('subscript assignment requires an array', node.value)
         for index in node.indices: self._coerce(self.visit(index), int64_t, index)
-        node.type = self._coerce(self.visit(node.rhs), array_ty.b, node.rhs)
+        rhs = self.visit(node.rhs)
+        if array_ty.b == int32_t and rhs == int64_t:
+            # NumPy checks the actual range before narrowing Python integers.
+            node.boxed, node.type = True, rhs
+            return
+        node.type = self._coerce(rhs, array_ty.b, node.rhs)
 
     def visit_AugStoreIndex(self, node):
         array_ty = self.visit(node.value)
@@ -309,6 +314,10 @@ class TypeInferencer:
         self._boxed_types([self.visit(index) for index in node.indices], node)
 
     def _object_index(self, node, ty):
+        if is_array(ty) and (ty.ndim is not None and len(node.indices) != ty.ndim
+                             or ty.storage and isinstance(node, (core.StoreIndex, core.AugStoreIndex))):
+            node.boxed = True
+            return True
         node.boxed = is_boxed(ty) or (is_array(ty) and any(
             isinstance(index, (core.Slice, core.LitNone, core.LitObject, core.LitList))
             or not is_integer(self.visit(index)) or index.type == bool_t
@@ -553,7 +562,9 @@ class TypeInferencer:
 
     def visit_ForEach(self, node):
         iterable = self.visit(node.iterable)
-        if is_array(iterable): item_type = iterable.b
+        if is_array(iterable):
+            node.row_iteration = iterable.ndim not in (None, 1)
+            item_type = object_t if node.row_iteration else iterable.b
         elif is_string(iterable): item_type = str_t
         elif is_boxed(iterable) or is_tuple(iterable): item_type = object_t
         else: raise InferError('for iteration requires an array, string, or iterable Python object', node.iterable)
@@ -604,6 +615,15 @@ class TypeInferencer:
 
     def visit_Return(self, node):
         value_ty = void_t if node.value is None else self.visit(node.value)
+        if (isinstance(node.value, core.Index) and is_array(node.value.value.type)
+                and node.value.value.type.ndim is not None and not node.value.boxed
+                and self.return_annotation is None):
+            # A scalar escaping directly to Python carries the original NumPy dtype.
+            import numpy as np
+            array = node.value.value.type
+            dtype = array.storage or {int32_t: 'i4', int64_t: 'i8', float32_t: 'f4', double64_t: 'f8'}[array.b]
+            node.scalar_type = np.dtype(dtype).type
+            value_ty = object_t
         if self.return_annotation and is_numeric(self.return_annotation) and is_numeric(value_ty):
             value_ty = self._coerce(value_ty, self.return_annotation, node)
         if self.return_annotation == object_t or contains_array(value_ty):

@@ -96,11 +96,11 @@ def test_dynamic_index_and_python_unpacking_errors():
         wrong_unpack((1, 2))
 
 
-def test_fixed_tuple_arrays_remain_unsupported():
-    with pytest.raises(TypeError, match='ndarray elements inside tuples'):
-        nested_roundtrip((np.arange(2),))
-    with pytest.raises(TypeError, match='ndarray elements inside tuples'):
-        nested_roundtrip(((np.arange(2),),))
+def test_fixed_tuple_arrays_preserve_owner():
+    arr = np.arange(2)
+    for values in [(arr,), ((arr,),)]:
+        returned, (last, length) = nested_roundtrip(values)
+        assert returned is values and last is values[0] and length == 1
 
 
 def test_tuple_annotations_preserve_identity_and_accept_dynamic_lengths():

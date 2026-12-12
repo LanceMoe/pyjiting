@@ -2,6 +2,14 @@
 
 All notable changes to Pyjiting are documented in this file.
 
+## 0.9.0
+
+- Specialize arrays by rank and add signed/unsigned narrow loads and boolean
+  masks. Route partial indices, row iteration, narrowing writes and other dtypes
+  through NumPy. Support NDArray hints and nested array arguments.
+- Preserve NumPy scalar types on direct returns and indexed reads. Native
+  reductions retain the all-elements contract, Python mode uses the builtins.
+
 ## 0.8.0
 
 - Default to speed-first `mode="native"`. `mode="python"` compiles control flow

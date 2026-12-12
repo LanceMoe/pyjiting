@@ -114,7 +114,7 @@ def test_late_globals_fallback_metrics_and_context_lifetime():
     assert add(2) == 6
 
     f = jit('def identity(x): return x', fallback=True, fallback_warning='ignore')
-    a = np.array([1], dtype=np.uint8)
+    a = 2**100
     assert f(a) is a
     assert runtime_stats(f)['backend'] == 'cpython'
     assert f(2) == 2

@@ -194,7 +194,7 @@ _operations = {
     **OBJECT_CONSTRUCTORS, **OBJECT_CLASS_METHODS, **OBJECT_BUILTINS,
     **_primitives,
     **{f'inplace:{name}': function for name, function in _inplace_primitives.items()},
-    'none': lambda: None,
+    'none': lambda: None, 'scalar': lambda kind, value: kind(value),
     'getitem': operator.getitem, 'setitem': operator.setitem, 'delitem': operator.delitem,
     'list': list, 'len': len, 'bool': bool,
     'append': list.append, 'extend': list.extend, 'unpack': _unpack,

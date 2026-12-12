@@ -16,7 +16,7 @@ def apply(s: dict, t: CoreType) -> CoreType:
     if isinstance(t, (BaseType, InstanceType)):
         return t
     elif isinstance(t, GenericType):
-        return GenericType(apply(s, t.a), apply(s, t.b))
+        return GenericType(apply(s, t.a), apply(s, t.b), ndim=t.ndim, storage=t.storage)
     elif isinstance(t, FuncType):
         args = [apply(s, a) for a in t.args]
         return_type = apply(s, t.return_type)

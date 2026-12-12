@@ -21,7 +21,7 @@ def test_identity_across_native_boundary():
 
     identity = jit_from_source('def identity(x): return x')
     assert identity(Choice.FIRST) is Choice.FIRST
-    assert identity(np.bool_(True)) is True
+    assert identity(np.bool_(True)) is np.True_
     assert identity((np.bool_(False), 1)) == (False, 1)
     items = [1000000]
     copy = jit_from_source('def copy(xs): return [x for x in xs]')
@@ -52,7 +52,7 @@ def test_field_annotation_is_not_a_conversion():
     assert get(Dynamic()) == 2.5 and events == ['read']
 
 
-def test_tuple_array_fallback_runs_once():
+def test_tuple_array_runs_once_without_fallback():
     @jit(fallback=True, fallback_warning='ignore')
     def read(pair, log):
         log.append(1)
@@ -61,4 +61,4 @@ def test_tuple_array_fallback_runs_once():
     a = np.arange(2)
     log = []
     assert read((a,), log) is a and log == [1]
-    assert runtime_stats(read)['fallback_calls'] == 1
+    assert runtime_stats(read)['fallback_calls'] == 0
