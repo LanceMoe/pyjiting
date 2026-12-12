@@ -15,8 +15,9 @@ from . import __version__
 class DiskCache:
     """An engine uses these callbacks under its engine lock, once per module."""
 
-    def __init__(self, directory, engine):
+    def __init__(self, directory, engine, max_bytes=None):
         self.root = Path(directory).expanduser().absolute()
+        self.max_bytes = max_bytes
         self.platform = repr((__version__, sys.implementation.cache_tag, llvmlite.__version__,
                               llvm.llvm_version_info, llvm.get_default_triple(), llvm.get_host_cpu_name(),
                               llvm.get_host_cpu_features().flatten(), 'O3-loop-vectorize')).encode()
@@ -48,18 +49,49 @@ class DiskCache:
                 return path, None, None
             length = int.from_bytes(payload[:8], 'big')
             if 0 < length < len(payload) - 8:
+                if self.max_bytes is not None:
+                    try:
+                        os.utime(path, follow_symlinks=False)
+                    except OSError:
+                        pass
                 return path, payload[8:8+length].decode(), payload[8+length:]
         except (OSError, UnicodeError):
             pass
         return path, None, None
 
-    @staticmethod
-    def store(path, optimized, data):
+    def _trim(self):
+        if self.max_bytes is None:
+            return
+        entries = []
+        for path in self.root.glob('*.pjobj'):
+            if len(path.stem) != 64 or any(c not in '0123456789abcdef' for c in path.stem):
+                continue
+            try:
+                if not path.is_symlink() and path.is_file():
+                    stat = path.stat()
+                    entries.append((stat.st_mtime_ns, path, stat.st_size))
+            except OSError:
+                continue
+        total = sum(size for _, _, size in entries)
+        for _, path, size in sorted(entries):
+            if total <= self.max_bytes:
+                break
+            try:
+                path.unlink()
+                total -= size
+            except FileNotFoundError:
+                total -= size
+            except OSError:
+                continue
+
+    def store(self, path, optimized, data):
         # Concurrent processes may produce the same entry. Publish a complete
         # record atomically, and keep a read-only cache usable for compilation.
         text = optimized.encode()
         payload = len(text).to_bytes(8, 'big') + text + data
         digest = hashlib.sha256(path.stem.encode() + payload).digest()
+        if self.max_bytes is not None and len(payload) + len(digest) > self.max_bytes:
+            return False
         temporary = None
         try:
             path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -67,6 +99,7 @@ class DiskCache:
                 temporary = file.name
                 file.write(digest + payload)
             os.replace(temporary, path)
+            self._trim()
             return True
         except OSError:
             if temporary is not None:

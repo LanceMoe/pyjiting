@@ -45,7 +45,9 @@ llvm.initialize_native_asmprinter()
 
 
 class RuntimeState:
-    def __init__(self, *, max_specializations=None, max_modules=None, cache_dir=None):
+    def __init__(self, *, max_specializations=None, max_modules=None, cache_dir=None, cache_max_bytes=None):
+        if cache_max_bytes is not None and (type(cache_max_bytes) is not int or cache_max_bytes < 1):
+            raise ValueError('cache_max_bytes must be a positive integer or None')
         if (max_specializations is not None and
                 (not isinstance(max_specializations, int) or max_specializations < 1)):
             raise ValueError('max_specializations must be a positive integer or None')
@@ -79,7 +81,7 @@ class RuntimeState:
         self.engine = llvm.create_mcjit_compiler(llvm.parse_assembly(''), self.target_machine)
         if cache_dir is None:
             cache_dir = os.environ.get('PYJITING_CACHE_DIR')
-        self.disk_cache = DiskCache(cache_dir, self.engine) if cache_dir else None
+        self.disk_cache = DiskCache(cache_dir, self.engine, cache_max_bytes) if cache_dir else None
 
     def ensure_open(self):
         if self.closed:
@@ -899,9 +901,10 @@ def get_llvm_ir(function, *sample_args, optimized=False, **sample_kwargs):
 class JITContext:
     """Own an isolated MCJIT engine and its specialization resources."""
 
-    def __init__(self, *, max_specializations=None, max_modules=None, cache_dir=None):
+    def __init__(self, *, max_specializations=None, max_modules=None, cache_dir=None, cache_max_bytes=None):
         self._state = RuntimeState(
-            max_specializations=max_specializations, max_modules=max_modules, cache_dir=cache_dir)
+            max_specializations=max_specializations, max_modules=max_modules, cache_dir=cache_dir,
+            cache_max_bytes=cache_max_bytes)
 
     def jit(self, fn=None, *, mode: str = 'native', fallback: bool = False,
             max_specializations: int | None = DEFAULT_MAX_SPECIALIZATIONS,
@@ -937,6 +940,8 @@ class JITContext:
 
     def close(self):
         with self._state.cache_lock:
+            if self._state.closed:
+                return
             if self._state.compilation_states:
                 raise RuntimeError('cannot close a JIT context while compilation is active')
             if self._state.active_calls:
@@ -951,6 +956,13 @@ class JITContext:
             for function in self._state.registered_functions:
                 unregister(function)
             self._state.registered_functions.clear()
+            # All active dispatches have drained. MCJIT owns its modules, so
+            # dispose of the engine before dropping the Python callback roots.
+            with self._state.engine_lock:
+                self._state.engine.close()
+                self._state.retained_modules.clear()
+            self._state.specialization_generations.clear()
+            self._state.symbol_counts.clear()
         return None
 
     def __enter__(self):

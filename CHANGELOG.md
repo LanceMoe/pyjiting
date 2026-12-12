@@ -2,6 +2,10 @@
 
 All notable changes to Pyjiting are documented in this file.
 
+## 0.18.0
+
+- Dispose of the owning MCJIT engine and retained modules on context close. Add cache_max_bytes for best-effort eviction of old Pyjiting disk entries.
+
 ## 0.17.0
 
 - Provide ordered, bounded parallel_map for independent JIT calls. Prevent a context from closing during active execution or callbacks.

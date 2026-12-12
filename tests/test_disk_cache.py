@@ -55,3 +55,20 @@ def test_explain_reports_cpython_selection_and_failure_reasons():
     dynamic = jit_from_source('def f(x: Unknown): return x', fallback=True, fallback_warning='ignore')
     assert dynamic(3) == 3
     assert 'unsupported annotation' in str(explain(dynamic)['reasons'])
+
+
+def test_cache_budget_evicts_owned_files_only_and_close_releases_engine(tmp_path):
+    unrelated = tmp_path / 'my.pjobj'
+    unrelated.write_text('not a cache entry')
+    with JITContext(cache_dir=tmp_path) as ctx:
+        assert ctx.from_source('def f(x): return x + 1')(3) == 4
+        size = next(p for p in tmp_path.glob('*.pjobj') if p != unrelated).stat().st_size
+    assert ctx.stats()['retained_modules'] == 0
+    assert ctx._state.engine.closed
+    ctx.close()
+    with JITContext(cache_dir=tmp_path, cache_max_bytes=size + size // 2) as ctx:
+        for i in range(2, 6):
+            assert ctx.from_source(f'def f(x): return x + {i}')(3) == 3+i
+        assert ctx.stats()['retained_modules'] == 4
+    assert len(list(tmp_path.glob('*.pjobj'))) == 2
+    assert unrelated.read_text() == 'not a cache entry'
