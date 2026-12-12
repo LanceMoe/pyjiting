@@ -85,3 +85,57 @@ def test_boxed_record_batch_preserves_filters_short_circuit_and_errors():
     assert total([{'use': False}, {'use': True, 'v': 2**80}]) == 2**80
     with pytest.raises(KeyError, match='v'):
         total([{'use': True}])
+
+
+def test_local_expression_captures_current_value_inside_loop():
+    f = jit_from_source('''
+        def f(n):
+            def project(x):
+                return x * scale
+            total = 0
+            for scale in range(n):
+                total += project(scale + 1)
+            return total
+    ''')
+    assert f(10) == sum(x * (x+1) for x in range(10))
+    assert 'mul i64' in get_llvm_ir(f, 10)
+
+
+def test_terminal_cleanup_preserves_suppression_and_executes_once():
+    from contextlib import contextmanager
+
+    @contextmanager
+    def manager():
+        events.append('enter')
+        try:
+            yield
+        except ZeroDivisionError:
+            events.append('suppress')
+        finally:
+            events.append('exit')
+
+    f = jit_from_source('''
+        def f(manager, n, d):
+            total = 0
+            for i in range(n): total += i
+            with manager():
+                return total / d
+    ''')
+    events = []
+    assert f(manager, 4, 2) == 3 and events == ['enter', 'exit']
+    events.clear()
+    assert f(manager, 4, 0) is None and events == ['enter', 'suppress', 'exit']
+    assert 'for_body' in get_llvm_ir(f, manager, 4, 2)
+    g = jit_from_source('''
+        def g(n, d, events):
+            value = n * n
+            try:
+                return value // d
+            except ZeroDivisionError:
+                return -1
+            finally:
+                events.append(value)
+    ''')
+    events.clear()
+    assert g(3, 0, events) == -1 and events == [9]
+    assert runtime_stats(g)['backend'] == 'llvm'

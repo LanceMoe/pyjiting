@@ -683,9 +683,10 @@ def _jit_from_source_with_state(state, source, *, namespace=None, mode='native',
     validate_specialization_limit(max_specializations)
     validate_mode(mode)
     validate_fallback_warning(fallback_warning)
-    tree = ASTVisitor(mode, allow_fallback=fallback)(source, namespace=namespace)
+    visitor = ASTVisitor(mode, allow_fallback=fallback)
+    tree = visitor(source, namespace=namespace)
     tree.symbol = f'jit_source_{hashlib.sha256(source.encode()).hexdigest()[:16]}'
-    tree.namespace = namespace if namespace is not None else {}
+    tree.namespace = visitor._namespace
     tree.runtime_state = state
     # Use Python to evaluate defaults once and create the real source signature.
     # The public entry point owns decoration and annotations are read by the parser.

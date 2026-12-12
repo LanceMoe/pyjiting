@@ -2,6 +2,10 @@
 
 All notable changes to Pyjiting are documented in this file.
 
+## 0.15.0
+
+- Inline simple non-escaping local functions with lexical captures. Keep compiled prefixes before eligible final try/with scopes and run the complete cleanup region in CPython.
+
 ## 0.14.0
 
 - Fuse chains of one-dimensional int64 array additions, subtractions and multiplications into one output allocation. Use four-lane LLVM vectors on contiguous inputs and scalar loops for tails, broadcasts and strided views.

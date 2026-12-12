@@ -1,5 +1,6 @@
 import ast
 import builtins
+import copy
 import inspect
 import math
 import types
@@ -9,7 +10,7 @@ from collections.abc import Callable
 from textwrap import dedent
 
 from . import ast as core
-from . import patterns
+from . import patterns, regions
 from .errors import CompileError
 from .intrinsics import (DICT_METHODS, FRAME_BUILTINS, FUNCTION_INTRINSICS, LIST_METHODS,
                          MATH_CONSTANTS, MATH_FUNCTIONS, OBJECT_BUILTINS,
@@ -191,7 +192,10 @@ class ASTVisitor(ast.NodeVisitor):
             for alias in item.names
         }
         try:
-            function = self._visit_function(definition)
+            working = definition
+            if not self.python_mode and isinstance(definition.body[0], ast.FunctionDef):
+                working = regions.inline_local(copy.deepcopy(definition))
+            function = self._visit_function(working)
         except CompileError as error:
             if not self.allow_fallback:
                 raise
@@ -208,6 +212,10 @@ class ASTVisitor(ast.NodeVisitor):
         positional = [*node.args.posonlyargs, *node.args.args]
         parameters = [*positional, *filter(None, (node.args.vararg,)),
                       *node.args.kwonlyargs, *filter(None, (node.args.kwarg,))]
+        cleanup = None
+        if not self.python_mode and isinstance(node, ast.FunctionDef):
+            cleanup = regions.terminal_cleanup(node, self._namespace, self._closure_cells, parameters)
+        prefix = node.body[:-1] if cleanup else node.body
         self._local_names = {arg.arg for arg in parameters}
         # Comprehension targets belong to their own scope.
         def local_assignments(item):
@@ -233,7 +241,7 @@ class ASTVisitor(ast.NodeVisitor):
             python_features.add('type parameters')
         self._reductions = {}
         self._inline_lambdas = set()
-        for statement in node.body:
+        for statement in prefix:
             for item in ast.walk(statement):
                 if (not self.python_mode and isinstance(item, ast.Call) and isinstance(item.func, ast.Name)
                         and item.func.id in ('sum', 'any', 'all') and self._is_builtin(item.func.id)
@@ -304,8 +312,14 @@ class ASTVisitor(ast.NodeVisitor):
             hint = object_t
         if node.returns is not None and hint is None:
             raise CompileError('unsupported return annotation', node.returns)
-        function = core.Fun(node.name, args, [self.visit(stmt) for stmt in node.body],
-                            void_t if hint == none_t else hint, node)
+        body = [self.visit(stmt) for stmt in prefix]
+        if cleanup:
+            helper, inputs = cleanup
+            tail = node.body[-1]
+            call = core.Invoke(core.LitObject(helper, tail),
+                               [core.Var(name, source=tail) for name in inputs], [], [], tail)
+            body.append(core.Return(call, tail))
+        function = core.Fun(node.name, args, body, void_t if hint == none_t else hint, node)
         function.direct_positional_count = self._direct_positional_count
         return function
 
@@ -644,7 +658,6 @@ class ASTVisitor(ast.NodeVisitor):
             if ((operation == 'sum' or any(isinstance(part, (ast.Attribute, ast.Subscript)) for part in parts))
                     and not any(isinstance(part, (ast.Call, ast.comprehension)) for part in parts)
                     and all(part.id == clause.target.id for part in parts if isinstance(part, ast.Name))):
-                import copy
                 generator = copy.deepcopy(node)
                 generator.generators[0].iter = ast.Name(id='_input', ctx=ast.Load())
                 expression = ast.parse('lambda _input: None', mode='eval')
