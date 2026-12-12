@@ -2,6 +2,10 @@
 
 All notable changes to Pyjiting are documented in this file.
 
+## 0.14.0
+
+- Fuse chains of one-dimensional int64 array additions, subtractions and multiplications into one output allocation. Use four-lane LLVM vectors on contiguous inputs and scalar loops for tails, broadcasts and strided views.
+
 ## 0.13.0
 
 - Extend guarded, read-only numeric iteration to tuples, sets, frozensets and dictionary keys. Keep indexing by dictionary key on Python objects.

@@ -9,6 +9,7 @@ from types import FunctionType
 from typing import Any
 
 from .errors import InferError
+from .fusion import allocate as broadcast_output
 from .list_runtime import buffer_address, finish_buffer, new_buffer
 from .intrinsics import OBJECT_BUILTINS, OBJECT_CLASS_METHODS, OBJECT_CONSTRUCTORS
 from .string_runtime import (ErrorPointer, StringPointer, _callback_failed, keep_alive,
@@ -194,6 +195,7 @@ _inplace_primitives = {
     'lshift#': operator.ilshift, 'rshift#': operator.irshift,
 }
 _operations = {
+    'broadcast_output': broadcast_output,
     'assert_failed': _assert_failed, 'require_bound': _require_bound,
     'new_buffer': new_buffer, 'buffer_address': buffer_address, 'finish_buffer': finish_buffer,
     'list_literal': lambda *items: list(items),

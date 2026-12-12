@@ -89,3 +89,21 @@ def test_empty_and_noncontiguous_axis_reductions():
     for a in (np.empty((0, 3)), np.empty((3, 0)), np.arange(20.).reshape(4, 5).T):
         for value, expected in zip(f(a), f.__wrapped__(a)):
             np.testing.assert_array_equal(value, expected)
+
+
+def test_fused_broadcast_integer_arrays_and_tail():
+    from pyjiting import get_llvm_ir, explain
+
+    fn = jit_from_source('def f(a,b): return a * 3 + b - a')
+    for size in (0, 1, 3, 4, 9, 2049):
+        data = np.arange(size, dtype=np.int64)
+        for a, b in [(data, data), (data[::-1], data), (data, np.array([5], dtype=np.int64))]:
+            actual = fn(a, b)
+            np.testing.assert_array_equal(actual, fn.__wrapped__(a, b))
+            assert not np.shares_memory(actual, a)
+    assert 'mul <4 x i64>' in get_llvm_ir(fn, data, data)
+    assert 'broadcast_output' in explain(fn)['python_operations']
+    with pytest.raises(ValueError, match='broadcast'):
+        fn(data, data[:3])
+    a = np.ones((4, 2), dtype=np.float32)
+    np.testing.assert_array_equal(fn(a, a), fn.__wrapped__(a, a))

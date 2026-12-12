@@ -852,6 +852,11 @@ class LLVMCodeGen:
             result = self.builder.zext(self.builder.not_(truth), ir_i64)
             return self.cast(result, bool_t, node.type)
         if node.operand_type == object_t:
+            if node.fn in ('add#', 'sub#', 'mult#') and node.type == object_t:
+                from .fusion import emit_fused
+                fused = emit_fused(self, node)
+                if fused is not None:
+                    return fused
             name = f'inplace:{node.fn}' if node.inplace else node.fn
             return self._object_call(name, object_pointer, [self._boxed_value(arg) for arg in node.args])
         if node.fn == 'neg#':
