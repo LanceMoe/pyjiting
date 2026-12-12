@@ -2,6 +2,13 @@
 
 All notable changes to Pyjiting are documented in this file.
 
+## 0.7.1
+
+- Preserve the selected operand in mixed numeric returns, branches and short circuits.
+- Guard scalar slot specialization and preserve dynamic fields, scalar subclasses
+  and references copied from numeric lists. Marshal NumPy booleans explicitly.
+- Allow unsupported tuple inputs and defaults to use opt-in fallback before execution.
+
 ## 0.7.0
 
 - Specialize user classes by identity, infer annotated scalar fields and support

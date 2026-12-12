@@ -37,9 +37,10 @@ _numpy_ctypes = {np.dtype(np.int32): ctypes.c_int32, np.dtype(np.int64): ctypes.
 _tuple_ctypes = {}
 
 
-def type_repr(ty):
+def type_repr(ty) -> str:
     from .types import GenericType, InstanceType, TupleType, array_t, list_t
-    if isinstance(ty, InstanceType): return f'instance_{id(ty.cls):x}'
+    if isinstance(ty, InstanceType):
+        return f'instance_{id(ty.cls):x}' + ''.join('_' + type_repr(t) for _, t in ty.fields)
     if isinstance(ty, GenericType) and ty.a == array_t: return f'arr_{type_repr(ty.b)}'
     if isinstance(ty, GenericType) and ty.a == list_t: return f'list_{type_repr(ty.b)}'
     if isinstance(ty, TupleType): return 'tuple_' + '_'.join(type_repr(element) for element in ty.elements) + '_end'
@@ -109,6 +110,7 @@ def wrap_arg(arg, value):
         watch_array(value)
         owner = ctypes.cast(retain(value), ObjectPointer)
         return arg._type_(data, ndim, shape, strides, itemsize, flags, owner)
+    if isinstance(value, np.bool_): return bool(value)
     if isinstance(value, str): return make_string(value)
     if isinstance(value, tuple): return wrap_tuple(arg, value)
     return value
@@ -127,7 +129,7 @@ def wrap_tuple(pointer_type, value):
         elif isinstance(item, tuple) and issubclass(field_type, ctypes._Pointer):
             converted.append(wrap_tuple(field_type, item))
         else:
-            converted.append(item)
+            converted.append(bool(item) if isinstance(item, np.bool_) else item)
     converted.append(ctypes.cast(retain(value), ObjectPointer))
     structure = structure_type(*converted); pointer = ctypes.pointer(structure)
     keep_alive(structure, pointer)

@@ -68,7 +68,8 @@ class TypeInferencer:
         if left == right: return left
         if (is_boxed(left) or is_boxed(right)) and is_boxable(left) and is_boxable(right):
             return object_t
-        return promote_numeric(left, right)
+        # Choosing one value must not apply arithmetic promotion to the result.
+        return object_t if is_numeric(left) and is_numeric(right) else None
 
     def _assignment_type(self, name, actual, expected, node):
         if expected is None: return actual
@@ -96,7 +97,9 @@ class TypeInferencer:
             self.arg_types = [arg.annotation for arg in node.args]
         if len(self.arg_types) != len(node.args): raise InferError('wrong number of arguments', node)
         for arg, actual in zip(node.args, self.arg_types):
-            if arg.annotation == list_t and is_array(actual) and actual.a == list_t:
+            if isinstance(actual, InstanceType) and isinstance(arg.annotation, InstanceType) and actual.cls is arg.annotation.cls:
+                ty = actual
+            elif arg.annotation == list_t and is_array(actual) and getattr(actual, 'a', None) == list_t:
                 ty = actual
             else:
                 ty = self._coerce(actual, arg.annotation, arg) if arg.annotation else actual
@@ -434,7 +437,8 @@ class TypeInferencer:
                 node.operand_type = node.type = left; return left
             common = promote_numeric(left, right)
             if common is None: raise InferError(f'{node.fn} operands need a common scalar type', node)
-            node.operand_type, node.type = common, common; return common
+            node.operand_type = node.type = left if left == right else object_t
+            return node.type
         raise InferError(f'unknown primitive {node.fn}', node)
 
     def visit_Compare(self, node):
@@ -487,7 +491,7 @@ class TypeInferencer:
             common = self._join(left, right)
             if common is None:
                 raise InferError(f'incompatible branch types for {name}: {left} and {right}', node)
-            if common != object_t:
+            if common != object_t or (is_numeric(left) and is_numeric(right)):
                 self._retarget_assignments(node.body, name, common)
                 self._retarget_assignments(node.orelse, name, common)
             merged[name] = common
@@ -561,7 +565,10 @@ class TypeInferencer:
             self.accumulators = outer
             promotions = {}
             for name, current in entry.items():
-                joined = self._join(current, self.env[name])
+                updated = self.env[name]
+                joined = self._join(current, updated)
+                if current == int64_t and updated == double64_t and name != getattr(getattr(node, 'var', None), 'id', None):
+                    joined = double64_t
                 if joined != current and joined in (object_t, double64_t):
                     promotions[name] = joined
             if not promotions:
@@ -576,6 +583,8 @@ class TypeInferencer:
 
     def visit_Return(self, node):
         value_ty = void_t if node.value is None else self.visit(node.value)
+        if self.return_annotation and is_numeric(self.return_annotation) and is_numeric(value_ty):
+            value_ty = self._coerce(value_ty, self.return_annotation, node)
         if self.return_annotation == object_t or contains_array(value_ty):
             value_ty = self._coerce(value_ty, object_t, node)
         if self.return_type is None:
@@ -729,17 +738,7 @@ class TypeInferencer:
             raise InferError(f'{node.name} requires a Python object', node.value)
         node.type = object_t
         if isinstance(value_type, InstanceType):
-            # Only use explicit scalar declarations, never sample a property
-            # during inference or bake the current field value into the IR.
-            for cls in value_type.cls.__mro__:
-                fields = vars(cls).get('__annotations__', {})
-                if node.name in fields:
-                    hint = fields[node.name]
-                    for kind, scalar in ((int, int64_t), (float, double64_t),
-                                         (bool, bool_t), (str, str_t)):
-                        if hint is kind or isinstance(hint, str) and hint == kind.__name__:
-                            node.type = scalar
-                    break
+            node.type = dict(value_type.fields).get(node.name, object_t)
         return node.type
 
     def visit_StoreAttribute(self, node):

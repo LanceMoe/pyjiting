@@ -12,6 +12,17 @@ def numeric_list_candidates(tree):
     if tree.python_features:
         return ()
     definition = tree.definition
+    # Copies of elements must keep their Python identity. Only pack a loop
+    # variable when its loaded value is consumed by a numeric operation.
+    targets = {node.target.id for node in ast.walk(definition)
+               if isinstance(node, (ast.For, ast.comprehension)) and isinstance(node.target, ast.Name)}
+    for parent in ast.walk(definition):
+        if isinstance(parent, (ast.BinOp, ast.UnaryOp, ast.Compare, ast.AugAssign)):
+            continue
+        for child in ast.iter_child_nodes(parent):
+            if (isinstance(child, ast.Name) and child.id in targets and isinstance(child.ctx, ast.Load)
+                    or isinstance(child, ast.Subscript) and isinstance(child.ctx, ast.Load)):
+                return ()
     allowed = set()
     seen = set()
     unsafe = set()

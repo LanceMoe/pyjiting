@@ -3,7 +3,7 @@ import pytest
 from conftest import infer_function
 from pyjiting.errors import InferError
 from pyjiting.types import (bool_t, double64_t, float32_t, int32_t, int64_t,
-                            make_array_type)
+                            make_array_type, object_t)
 
 
 @pytest.mark.parametrize(
@@ -57,7 +57,7 @@ def test_array_return_uses_python_owner_not_native_descriptor():
     assert signature.return_type == object_t
 
 
-def test_numeric_branch_assignments_and_returns_join_to_a_common_type():
+def test_numeric_branch_assignments_preserve_selected_type():
     tree, signature = infer_function('''
         def choose(flag):
             if flag:
@@ -67,6 +67,6 @@ def test_numeric_branch_assignments_and_returns_join_to_a_common_type():
             return result
     ''', [bool_t])
 
-    assert signature.return_type == double64_t
-    assert tree.body[0].body[0].type == double64_t
-    assert tree.body[0].orelse[0].type == double64_t
+    assert signature.return_type == object_t
+    assert tree.body[0].body[0].type == object_t
+    assert tree.body[0].orelse[0].type == object_t

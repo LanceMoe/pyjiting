@@ -45,14 +45,15 @@ class BaseType(Type):
 class InstanceType(Type):
     """A Python object specialized by class identity without assuming a C layout."""
 
-    def __init__(self, cls):
+    def __init__(self, cls, fields: tuple[tuple[str, BaseType], ...]=()):
         self.cls = cls
+        self.fields = fields
 
     def __hash__(self):
-        return id(self.cls)
+        return hash((id(self.cls), self.fields))
 
     def __eq__(self, other):
-        return isinstance(other, InstanceType) and self.cls is other.cls
+        return isinstance(other, InstanceType) and self.cls is other.cls and self.fields == other.fields
 
     def __str__(self):
         return f'Instance[{self.cls.__module__}.{self.cls.__qualname__}]'

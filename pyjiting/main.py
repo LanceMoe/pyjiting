@@ -11,7 +11,7 @@ import itertools
 import sys
 import threading
 from time import perf_counter_ns, time_ns
-from types import MappingProxyType
+from types import MappingProxyType, MemberDescriptorType
 from typing import Any, Callable, ParamSpec, TypeVar, overload
 import warnings
 
@@ -113,6 +113,10 @@ class _UnsupportedType(TypeError):
     pass
 
 
+class _UnsupportedArrayTuple(_UnsupportedType):
+    pass
+
+
 def arg_pytype(arg, annotation=None):
     if annotation == object_t:
         return object_t
@@ -125,10 +129,12 @@ def arg_pytype(arg, annotation=None):
             return tuple_t
         try:
             elements = [arg_pytype(element) for element in arg]
+        except _UnsupportedArrayTuple:
+            raise
         except _UnsupportedType:
             return tuple_t
         if any(contains_array(element) for element in elements):
-            raise TypeError('ndarray elements inside tuples are not supported')
+            raise _UnsupportedArrayTuple('ndarray elements inside tuples are not supported')
         return TupleType(elements)
     if isinstance(arg, np.ndarray):
         dtype_map = {np.dtype(np.int32): int32_t, np.dtype(np.int64): int64_t,
@@ -136,6 +142,9 @@ def arg_pytype(arg, annotation=None):
                      np.dtype(np.float64): double64_t}
         try: return make_array_type(dtype_map[np.dtype(arg.dtype)])
         except KeyError as error: raise _UnsupportedType(f'Unsupported ndarray dtype: {arg.dtype}') from error
+    # Preserve overridden methods, equality and enum identity across the ABI.
+    if user_class(type(arg)) and isinstance(arg, (int, float, str)):
+        return InstanceType(type(arg))
     if isinstance(arg, (bool, np.bool_)): return bool_t
     if isinstance(arg, np.int32): return int32_t
     if isinstance(arg, np.int64): return int64_t
@@ -155,8 +164,53 @@ def typeinfer(tree, arg_types, registry=None, jit_resolver=None, reg_resolver=No
     return TypeInferencer(arg_types, registry or signatures(), jit_resolver, reg_resolver).visit(tree)
 
 
+def _slot_candidates(tree):
+    # Arbitrary descriptors and calls can mutate a field between reads. Only
+    # specialize pure expressions on a single receiver with ordinary slots.
+    if tree.python_features or len(tree.args) != 1 or len(tree.definition.body) != 1:
+        return ()
+    statement = tree.definition.body[0]
+    if not isinstance(statement, py_ast.Return):
+        return ()
+    names = set()
+    for node in py_ast.walk(statement):
+        if isinstance(node, py_ast.Attribute):
+            if not isinstance(node.value, py_ast.Name) or node.value.id != tree.args[0].id:
+                return ()
+            names.add(node.attr)
+        elif not isinstance(node, (py_ast.Return, py_ast.BinOp, py_ast.operator, py_ast.Name,
+                                   py_ast.Load, py_ast.Constant)):
+            return ()
+    return tuple(sorted(names))
+
+
+def _guard_slots(value, ty, names):
+    cls = type(value)
+    if cls.__getattribute__ is not object.__getattribute__:
+        return ty
+    fields = []
+    for name in names:
+        descriptor = inspect.getattr_static(cls, name, None)
+        if not isinstance(descriptor, MemberDescriptorType):
+            return ty
+        hint = vars(descriptor.__objclass__).get('__annotations__', {}).get(name)
+        try:
+            item = descriptor.__get__(value, cls)
+        except AttributeError:
+            return ty
+        kind = type(item)
+        if kind not in (int, float, bool, str) or hint not in (kind, kind.__name__):
+            return ty
+        if kind is int and not -sys.maxsize - 1 <= item <= sys.maxsize:
+            return ty
+        fields.append((name, arg_pytype(item)))
+    return InstanceType(ty.cls, tuple(fields))
+
+
 def _prepare_call(tree, args):
     types = [arg_pytype(value, parameter.annotation) for value, parameter in zip(args, tree.args)]
+    if tree.slot_candidates and isinstance(types[0], InstanceType):
+        types[0] = _guard_slots(args[0], types[0], tree.slot_candidates)
     packed, native = pack_numeric_lists(tree.numeric_lists, args, types)
     if native is not types:
         try:
@@ -397,13 +451,14 @@ def _wrapper_for_tree(tree, fn, fallback=False, max_specializations=DEFAULT_MAX_
     tree.python_calls = 0
     tree.fallback_calls = 0
     tree.numeric_lists = numeric_list_candidates(tree)
+    tree.slot_candidates = _slot_candidates(tree)
 
     def warn_fallback(error):
         nonlocal warned
         warned = emit_fallback_warning(
             fallback_warning, warned, tree.fname, error, stacklevel=3)
 
-    if not python_features:
+    if not python_features and not fallback:
         for parameter, declared in zip(signature.parameters.values(), tree.args):
             if parameter.default is not inspect.Parameter.empty:
                 try:
